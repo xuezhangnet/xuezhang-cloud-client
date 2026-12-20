@@ -18,6 +18,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: xuezhang-windows-${{ github.ref }}
@@ -42,6 +43,14 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Setup Rust cache (for rust_api plugin)
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: xuezhang-windows-rust-api
+          workspaces: |
+            plugins/rust_api/rust
+          cache-directories: .dart_tool/hooks_runner
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -65,9 +74,10 @@ jobs:
         run: flutter analyze --no-fatal-infos lib/xuezhang lib/application.dart
 
       # =====================================================================
-      # FAST PATH (default ~3-4 min): Reuse prebuilt Rust/Go core from Release
+      # FAST PATH (~5 min): Stage prebuilt FlClashCore/Helper/concord_tsnet
+      # into libclash/windows-x64/prebuilt before flutter build windows
       # =====================================================================
-      - name: Fast Build Windows (Skip Rust/Go Core Rebuild)
+      - name: Fast Build Windows (Skip Concord Core Rebuild)
         if: ${{ github.event.inputs.rebuild_core != 'true' }}
         shell: pwsh
         env:
@@ -75,36 +85,48 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
 
-          Write-Host "1. Downloading prebuilt native core from xuezhang-latest release..."
+          Write-Host "1. Fetching verified prebuilt Core artifacts (from clean run #50648229974)..."
           $prebuiltDir = ".\prebuilt_core"
           New-Item -ItemType Directory -Path $prebuiltDir -Force | Out-Null
-          gh release download xuezhang-latest -p "XuezhangCloud-Windows-Portable.zip" -D $prebuiltDir
-          Expand-Archive -Path "$prebuiltDir\XuezhangCloud-Windows-Portable.zip" -DestinationPath "$prebuiltDir\extracted" -Force
+          gh run download 50648229974 -n xuezhang-cloud-windows-x64 -D $prebuiltDir
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download prebuilt core artifact" }
 
-          Write-Host "2. Disabling Rust/Go native build hooks in pubspec.yaml..."
-          $pub = Get-Content pubspec.yaml -Raw
-          $pub = $pub -replace '(?m)^(\s*build_assets:\s*)true', '${1}false'
-          Set-Content pubspec.yaml -Value $pub -NoNewline
+          $portableZip = Get-ChildItem $prebuiltDir -Recurse -Filter "*portable.zip" | Select-Object -First 1
+          if (-not $portableZip) { throw "No portable.zip found in prebuilt core artifact" }
+          Expand-Archive -Path $portableZip.FullName -DestinationPath "$prebuiltDir\extracted" -Force
 
-          Write-Host "3. Building Flutter Windows Release (Dart/UI only)..."
-          flutter build windows --release --dart-define=APP_ENV=stable
+          Write-Host "2. Staging Core binaries into libclash/windows-x64/prebuilt for CMake..."
+          $coreRoot = "libclash\windows-x64"
+          $coreSetDir = "$coreRoot\prebuilt"
+          New-Item -ItemType Directory -Path $coreSetDir -Force | Out-Null
+          Set-Content -Path "$coreRoot\current" -Value "prebuilt" -NoNewline
 
-          Write-Host "4. Injecting prebuilt native core binaries (Core + Helper + rust_api)..."
-          $releaseDir = "build\windows\x64\runner\Release"
-          $extractedRoot = "$prebuiltDir\extracted"
-          # Copy all native binaries/assets from prebuilt portable that are missing in the fast Flutter build
-          Get-ChildItem -Path $extractedRoot -Recurse -File | ForEach-Object {
-            $rel = $_.FullName.Substring($extractedRoot.Length + 1)
-            $dest = Join-Path $releaseDir $rel
-            if (!(Test-Path $dest)) {
-              $destParent = Split-Path $dest -Parent
-              if (!(Test-Path $destParent)) { New-Item -ItemType Directory -Path $destParent -Force | Out-Null }
-              Copy-Item $_.FullName $dest -Force
-              Write-Host "  + Restored native file: $rel"
-            }
+          $extractedRoot = (Resolve-Path "$prebuiltDir\extracted").Path
+          foreach ($file in @("FlClashCore.exe", "FlClashHelperService.exe", "concord_tsnet.dll", "manifest.json")) {
+            $found = Get-ChildItem -Path $extractedRoot -Recurse -Filter $file | Select-Object -First 1
+            if (-not $found) { throw "Missing required core file in prebuilt bundle: $file" }
+            Copy-Item $found.FullName (Join-Path $coreSetDir $file) -Force
+            Write-Host "  + Staged $file"
           }
 
-          Write-Host "5. Packaging Inno Setup (.exe) & Portable (.zip)..."
+          Write-Host "3. Disabling only setup.build_assets hook (keeping rust_api hook intact)..."
+          $pub = Get-Content pubspec.yaml -Raw
+          $pub = $pub -replace '(?s)(setup:\r?\n\s*build_assets:\s*)true', '${1}false'
+          Set-Content pubspec.yaml -Value $pub -NoNewline
+
+          Write-Host "4. Building Flutter Windows Release..."
+          flutter build windows --release --dart-define=APP_ENV=stable
+          if ($LASTEXITCODE -ne 0) { throw "flutter build windows failed with exit code $LASTEXITCODE" }
+
+          Write-Host "5. Verifying output bundle integrity..."
+          $releaseDir = (Resolve-Path "build\windows\x64\runner\Release").Path
+          foreach ($mustExist in @("FlClash.exe", "FlClashCore.exe", "FlClashHelperService.exe", "rust_api.dll", "data\app.so", "data\flutter_assets\NativeAssetsManifest.json")) {
+            $p = Join-Path $releaseDir $mustExist
+            if (!(Test-Path $p)) { throw "Verification FAILED: missing $mustExist in Release bundle!" }
+            Write-Host "  [OK] $mustExist ($((Get-Item $p).Length) bytes)"
+          }
+
+          Write-Host "6. Packaging Inno Setup (.exe) & Portable (.zip)..."
           New-Item -ItemType Directory -Path ".\dist" -Force | Out-Null
           Compress-Archive -Path "$releaseDir\*" -DestinationPath ".\dist\XuezhangCloud-Windows-Portable.zip" -Force
 
@@ -119,7 +141,7 @@ jobs:
             'INSTALL_DIR_NAME' = '{autopf64}\学长云'
             'EXECUTABLE_NAME' = 'FlClash.exe'
             'OUTPUT_BASE_FILENAME' = 'XuezhangCloud-Windows-Setup'
-            'SOURCE_DIR' = (Resolve-Path $releaseDir).Path
+            'SOURCE_DIR' = $releaseDir
             'SETUP_ICON_FILE' = (Resolve-Path 'windows\runner\resources\app_icon.ico').Path
             'CHINESE_SIMPLIFIED_MESSAGES' = (Resolve-Path 'windows\packaging\exe\ChineseSimplified.isl').Path
             'ARCH' = 'x64'
@@ -130,6 +152,7 @@ jobs:
           $issPath = (Resolve-Path ".\dist").Path + "\xuezhang.iss"
           [System.IO.File]::WriteAllText($issPath, $issTemplate, (New-Object System.Text.UTF8Encoding($true)))
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" $issPath
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
           Remove-Item $issPath -Force
 
       # =====================================================================
@@ -160,13 +183,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $ErrorActionPreference = "Stop"
           $setup = Get-ChildItem ./dist -Filter "*Setup.exe" | Select-Object -First 1
           if (-not $setup) { $setup = Get-ChildItem ./dist -Filter "*setup.exe" | Select-Object -First 1 }
           $portable = Get-ChildItem ./dist -Filter "*Portable.zip" | Select-Object -First 1
           if (-not $portable) { $portable = Get-ChildItem ./dist -Filter "*portable.zip" | Select-Object -First 1 }
+          if (-not $setup) { throw "No Setup.exe produced!" }
           $releaseDir = "./release-assets"
           New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
-          if ($setup) { Copy-Item $setup.FullName "$releaseDir/XuezhangCloud-Windows-Setup.exe" -Force }
+          Copy-Item $setup.FullName "$releaseDir/XuezhangCloud-Windows-Setup.exe" -Force
           if ($portable) { Copy-Item $portable.FullName "$releaseDir/XuezhangCloud-Windows-Portable.zip" -Force }
           $tag = "xuezhang-latest"
           gh release delete $tag --yes 2>$null
