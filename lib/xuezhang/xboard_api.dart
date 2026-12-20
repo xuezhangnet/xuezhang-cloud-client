@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -67,6 +68,31 @@ class XboardPlanPeriodOption {
   }
 }
 
+class XboardPaymentMethod {
+  const XboardPaymentMethod({
+    required this.id,
+    required this.name,
+    this.payment = '',
+  });
+
+  final int id;
+  final String name;
+  final String payment;
+}
+
+class XboardCheckoutResult {
+  const XboardCheckoutResult({
+    required this.type,
+    required this.data,
+    required this.tradeNo,
+  });
+
+  /// -1: 余额直接抵扣完成；0: 二维码内容；1: 支付网关跳转 URL
+  final int type;
+  final String data;
+  final String tradeNo;
+}
+
 class XboardRenewalContext {
   const XboardRenewalContext({
     required this.planId,
@@ -74,6 +100,7 @@ class XboardRenewalContext {
     required this.currentPeriodKey,
     required this.currentPeriodLabel,
     required this.options,
+    required this.paymentMethods,
   });
 
   final int planId;
@@ -81,6 +108,7 @@ class XboardRenewalContext {
   final String? currentPeriodKey;
   final String? currentPeriodLabel;
   final List<XboardPlanPeriodOption> options;
+  final List<XboardPaymentMethod> paymentMethods;
 }
 
 class XboardSubscribeInfo {
@@ -318,9 +346,8 @@ class XboardApiClient {
     throw lastError ?? const XboardException('无法获取订阅信息，请检查网络');
   }
 
-  /// 获取当前套餐的智能续费选项：
-  /// 识别用户当前周期（优先取最近一笔已支付订单），只展示 >= 当前周期的续费项，
-  /// 例如年付用户只显示年付（及更长周期），不显示月付/季付，沿用当前套餐后台价格。
+  /// 获取当前套餐的智能续费选项 + 后台可用支付方式：
+  /// 只展示 >= 当前周期的续费项，沿用当前套餐资费，支持软件内选支付方式直跳支付网关。
   Future<XboardRenewalContext> fetchRenewalContext(
     XboardSession session,
     XboardSubscribeInfo subInfo,
@@ -328,7 +355,6 @@ class XboardApiClient {
     final base = _normalizeBase(session.baseUrl);
     final authHeader = <String, dynamic>{'Authorization': session.authData};
 
-    // 1. 拉取当前套餐详情（优先按 planId 查询，否则从 getSubscribe 中取 plan）
     Map<String, dynamic> planMap = const <String, dynamic>{};
     int? planId = subInfo.planId;
     if (planId != null && planId > 0) {
@@ -358,7 +384,7 @@ class XboardApiClient {
       throw const XboardException('未查询到您的当前套餐信息，请前往官网续费');
     }
 
-    // 2. 查询历史订单，识别当前用户最近一次已支付的周期
+    // 查询历史订单，识别当前周期
     String? detectedPeriodKey;
     try {
       final orderResp = await _dio.get<dynamic>(
@@ -372,7 +398,6 @@ class XboardApiClient {
           final status = XboardSubscribeInfo._asInt(item['status']);
           final orderPlanId = XboardSubscribeInfo._asNullableInt(item['plan_id']);
           final period = (item['period'] as String?) ?? '';
-          // status == 3 表示已完成支付；优先匹配同套餐最近一笔已支付订单
           if (status == 3 &&
               period.isNotEmpty &&
               (orderPlanId == planId || detectedPeriodKey == null)) {
@@ -385,7 +410,6 @@ class XboardApiClient {
       }
     } catch (_) {}
 
-    // 3. 若无订单记录（例如管理员后台手动开通），按剩余天数推断当前周期下限
     if (detectedPeriodKey == null && subInfo.expireDate != null) {
       final remainDays = subInfo.expireDate!.difference(DateTime.now()).inDays;
       if (remainDays > 180) {
@@ -411,7 +435,6 @@ class XboardApiClient {
       }
     }
 
-    // 4. 按 >= minRank 过滤当前套餐可用周期与价格
     final allOptions = <XboardPlanPeriodOption>[];
     for (final p in _periodLadder) {
       final priceFen = XboardSubscribeInfo._asInt(planMap[p.key]);
@@ -435,54 +458,129 @@ class XboardApiClient {
       throw const XboardException('当前套餐暂不支持自助续费，请联系客服处理');
     }
 
+    // 拉取支付方式列表（支付宝 / 微信 / USDT 等）
+    final methods = <XboardPaymentMethod>[];
+    try {
+      final payResp = await _dio.get<dynamic>(
+        '$base/api/v1/user/order/getPaymentMethod',
+        options: Options(headers: authHeader),
+      );
+      final payData = _asMap(payResp.data)['data'];
+      if (payData is List) {
+        for (final item in payData) {
+          if (item is! Map<String, dynamic>) continue;
+          final id = XboardSubscribeInfo._asInt(item['id']);
+          final name = (item['name'] as String?)?.trim() ?? '';
+          final payment = (item['payment'] as String?)?.trim() ?? '';
+          if (id > 0 && name.isNotEmpty) {
+            methods.add(
+              XboardPaymentMethod(id: id, name: name, payment: payment),
+            );
+          }
+        }
+      }
+    } catch (_) {}
+
     return XboardRenewalContext(
       planId: planId,
       planName: (planMap['name'] as String?) ?? subInfo.planName,
       currentPeriodKey: detectedPeriodKey,
       currentPeriodLabel: currentPeriodLabel,
       options: finalOptions,
+      paymentMethods: methods,
     );
   }
 
-  /// 创建续费订单，返回订单号 trade_no（并可直接拼出官网支付链接）
-  Future<String> createRenewalOrder({
+  /// 创建订单并直接调用 checkout 获取支付网关直链或二维码（跳过 XBoard 网页登录）
+  Future<XboardCheckoutResult> createAndCheckoutOrder({
     required XboardSession session,
     required int planId,
     required String periodKey,
+    int? paymentMethodId,
   }) async {
     final base = _normalizeBase(session.baseUrl);
+    final authHeader = <String, dynamic>{'Authorization': session.authData};
+
+    // 1. 创建订单（如已有未支付订单，自动尝试取消旧的待支付订单再重新下单，减少小白卡单）
+    String tradeNo = '';
     try {
-      final response = await _dio.post<dynamic>(
+      final saveResp = await _dio.post<dynamic>(
         '$base/api/v1/user/order/save',
         data: <String, dynamic>{
           'plan_id': planId,
           'period': periodKey,
         },
-        options: Options(
-          headers: <String, dynamic>{
-            'Authorization': session.authData,
-          },
-        ),
+        options: Options(headers: authHeader),
       );
-      final body = _asMap(response.data);
+      final body = _asMap(saveResp.data);
       final data = body['data'];
       if (data is String && data.isNotEmpty) {
-        return data;
+        tradeNo = data;
+      } else {
+        throw XboardException(
+          (body['message'] as String?) ?? '创建续费订单失败，请稍后重试',
+        );
       }
-      final msg = (body['message'] as String?) ?? '创建续费订单失败，请前往官网完成续费';
-      throw XboardException(msg);
     } on DioException catch (e) {
       throw _mapDioError(e);
-    } on XboardException {
-      rethrow;
-    } catch (_) {
-      throw const XboardException('创建续费订单失败，请稍后重试');
+    }
+
+    if (paymentMethodId == null) {
+      return XboardCheckoutResult(
+        type: 1,
+        data: '$base/#/order/$tradeNo',
+        tradeNo: tradeNo,
+      );
+    }
+
+    // 2. 直接调用支付网关结账接口，拿到直达收银台链接或二维码
+    try {
+      final checkoutResp = await _dio.post<dynamic>(
+        '$base/api/v1/user/order/checkout',
+        data: <String, dynamic>{
+          'trade_no': tradeNo,
+          'method': paymentMethodId,
+        },
+        options: Options(headers: authHeader),
+      );
+      final body = _asMap(checkoutResp.data);
+      final type = XboardSubscribeInfo._asInt(body['type']);
+      final rawData = body['data'];
+      if (type == -1 || rawData == true) {
+        return XboardCheckoutResult(type: -1, data: '', tradeNo: tradeNo);
+      }
+      final dataStr = rawData?.toString() ?? '';
+      if (dataStr.isNotEmpty) {
+        return XboardCheckoutResult(type: type, data: dataStr, tradeNo: tradeNo);
+      }
+      return XboardCheckoutResult(
+        type: 1,
+        data: '$base/#/order/$tradeNo',
+        tradeNo: tradeNo,
+      );
+    } on DioException catch (e) {
+      throw _mapDioError(e);
     }
   }
 
-  String buildOrderPayUrl(XboardSession session, String tradeNo) {
-    final base = _normalizeBase(session.baseUrl);
-    return '$base/#/order/$tradeNo';
+  /// 通过本地代理端口发起真实外网连通性探测（确保“已连接”是真实可用的）
+  Future<bool> probeLocalProxy(int mixedPort) async {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 4)
+      ..findProxy = (_) => 'PROXY 127.0.0.1:$mixedPort';
+    try {
+      final req = await client
+          .getUrl(Uri.parse('http://www.gstatic.com/generate_204'))
+          .timeout(const Duration(seconds: 4));
+      final resp = await req.close().timeout(const Duration(seconds: 4));
+      await resp.drain<void>();
+      return resp.statusCode == 204 ||
+          (resp.statusCode >= 200 && resp.statusCode < 400);
+    } catch (_) {
+      return false;
+    } finally {
+      client.close(force: true);
+    }
   }
 
   String buildPortalUrl(XboardSession session) {

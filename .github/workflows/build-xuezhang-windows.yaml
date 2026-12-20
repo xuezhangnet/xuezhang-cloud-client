@@ -2,6 +2,11 @@ name: Build Xuezhang Windows
 
 on:
   workflow_dispatch:
+    inputs:
+      rebuild_core:
+        description: 'Recompile Rust/Go core from scratch (only needed when upgrading FlClash core)'
+        type: boolean
+        default: false
   push:
     branches:
       - main
@@ -26,7 +31,7 @@ env:
 
 jobs:
   build-windows:
-    name: Windows x64 (Setup + Portable)
+    name: Windows x64 (Fast Build)
     runs-on: windows-2022
     steps:
       - name: Enable git long paths
@@ -37,36 +42,12 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install NASM
-        shell: bash
-        run: |
-          choco install nasm --no-progress -y > /dev/null
-          echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
-          echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
-
-      - name: Setup Rust cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: xuezhang-windows
-          workspaces: |
-            services/helper
-            plugins/rust_api/rust
-            concord
-          cache-directories: .dart_tool/hooks_runner
-
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: master
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
-
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-          cache-dependency-path: concord/crates/tsnet/go/go.sum
 
       - name: Fetch CA certificates
         shell: bash
@@ -83,7 +64,95 @@ jobs:
       - name: Analyze Xuezhang module
         run: flutter analyze --no-fatal-infos lib/xuezhang lib/application.dart
 
-      - name: Package Windows Setup (.exe) & Portable (.zip)
+      # =====================================================================
+      # FAST PATH (default ~3-4 min): Reuse prebuilt Rust/Go core from Release
+      # =====================================================================
+      - name: Fast Build Windows (Skip Rust/Go Core Rebuild)
+        if: ${{ github.event.inputs.rebuild_core != 'true' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          Write-Host "1. Downloading prebuilt native core from xuezhang-latest release..."
+          $prebuiltDir = ".\prebuilt_core"
+          New-Item -ItemType Directory -Path $prebuiltDir -Force | Out-Null
+          gh release download xuezhang-latest -p "XuezhangCloud-Windows-Portable.zip" -D $prebuiltDir
+          Expand-Archive -Path "$prebuiltDir\XuezhangCloud-Windows-Portable.zip" -DestinationPath "$prebuiltDir\extracted" -Force
+
+          Write-Host "2. Disabling Rust/Go native build hooks in pubspec.yaml..."
+          $pub = Get-Content pubspec.yaml -Raw
+          $pub = $pub -replace '(?m)^(\s*build_assets:\s*)true', '${1}false'
+          Set-Content pubspec.yaml -Value $pub -NoNewline
+
+          Write-Host "3. Building Flutter Windows Release (Dart/UI only)..."
+          flutter build windows --release --dart-define=APP_ENV=stable
+
+          Write-Host "4. Injecting prebuilt native core binaries (Core + Helper + rust_api)..."
+          $releaseDir = "build\windows\x64\runner\Release"
+          $extractedRoot = "$prebuiltDir\extracted"
+          # Copy all native binaries/assets from prebuilt portable that are missing in the fast Flutter build
+          Get-ChildItem -Path $extractedRoot -Recurse -File | ForEach-Object {
+            $rel = $_.FullName.Substring($extractedRoot.Length + 1)
+            $dest = Join-Path $releaseDir $rel
+            if (!(Test-Path $dest)) {
+              $destParent = Split-Path $dest -Parent
+              if (!(Test-Path $destParent)) { New-Item -ItemType Directory -Path $destParent -Force | Out-Null }
+              Copy-Item $_.FullName $dest -Force
+              Write-Host "  + Restored native file: $rel"
+            }
+          }
+
+          Write-Host "5. Packaging Inno Setup (.exe) & Portable (.zip)..."
+          New-Item -ItemType Directory -Path ".\dist" -Force | Out-Null
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath ".\dist\XuezhangCloud-Windows-Portable.zip" -Force
+
+          $issTemplate = Get-Content "windows\packaging\exe\inno_setup.iss" -Raw
+          $vars = @{
+            'APP_ID' = 'A9E3C210-7F4B-4D89-B612-8C4E5F9A2B11'
+            'APP_NAME' = '学长云'
+            'APP_VERSION' = '0.9.6'
+            'DISPLAY_NAME' = '学长云'
+            'PUBLISHER_NAME' = '学长云'
+            'PUBLISHER_URL' = 'https://xb1.xuezhang.site'
+            'INSTALL_DIR_NAME' = '{autopf64}\学长云'
+            'EXECUTABLE_NAME' = 'FlClash.exe'
+            'OUTPUT_BASE_FILENAME' = 'XuezhangCloud-Windows-Setup'
+            'SOURCE_DIR' = (Resolve-Path $releaseDir).Path
+            'SETUP_ICON_FILE' = (Resolve-Path 'windows\runner\resources\app_icon.ico').Path
+            'CHINESE_SIMPLIFIED_MESSAGES' = (Resolve-Path 'windows\packaging\exe\ChineseSimplified.isl').Path
+            'ARCH' = 'x64'
+          }
+          foreach ($k in $vars.Keys) {
+            $issTemplate = $issTemplate.Replace("{{$k}}", $vars[$k])
+          }
+          $issPath = (Resolve-Path ".\dist").Path + "\xuezhang.iss"
+          [System.IO.File]::WriteAllText($issPath, $issTemplate, (New-Object System.Text.UTF8Encoding($true)))
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" $issPath
+          Remove-Item $issPath -Force
+
+      # =====================================================================
+      # FULL PATH (optional): Recompile Rust/Go core from scratch
+      # =====================================================================
+      - name: Install NASM (Full Core Rebuild)
+        if: ${{ github.event.inputs.rebuild_core == 'true' }}
+        shell: bash
+        run: |
+          choco install nasm --no-progress -y > /dev/null
+          echo 'C:\Program Files\NASM' >> "$GITHUB_PATH"
+          echo 'LIBCLANG_PATH=C:\Program Files\LLVM\bin' >> "$GITHUB_ENV"
+
+      - name: Setup Go (Full Core Rebuild)
+        if: ${{ github.event.inputs.rebuild_core == 'true' }}
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: concord/crates/tsnet/go/go.sum
+
+      - name: Full Package Windows (Core + UI)
+        if: ${{ github.event.inputs.rebuild_core == 'true' }}
         run: dart tool/package.dart windows --env stable -v
 
       - name: Publish Direct Download Release
@@ -91,22 +160,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $setup = Get-ChildItem ./dist -Filter "*setup.exe" | Select-Object -First 1
-          $portable = Get-ChildItem ./dist -Filter "*portable.zip" | Select-Object -First 1
+          $setup = Get-ChildItem ./dist -Filter "*Setup.exe" | Select-Object -First 1
+          if (-not $setup) { $setup = Get-ChildItem ./dist -Filter "*setup.exe" | Select-Object -First 1 }
+          $portable = Get-ChildItem ./dist -Filter "*Portable.zip" | Select-Object -First 1
+          if (-not $portable) { $portable = Get-ChildItem ./dist -Filter "*portable.zip" | Select-Object -First 1 }
           $releaseDir = "./release-assets"
           New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
-          if ($setup) { Copy-Item $setup.FullName "$releaseDir/XuezhangCloud-Windows-Setup.exe" }
-          if ($portable) { Copy-Item $portable.FullName "$releaseDir/XuezhangCloud-Windows-Portable.zip" }
+          if ($setup) { Copy-Item $setup.FullName "$releaseDir/XuezhangCloud-Windows-Setup.exe" -Force }
+          if ($portable) { Copy-Item $portable.FullName "$releaseDir/XuezhangCloud-Windows-Portable.zip" -Force }
           $tag = "xuezhang-latest"
           gh release delete $tag --yes 2>$null
           git tag -f $tag
           git push -f origin $tag
           gh release create $tag "$releaseDir/*" --title "学长云 Windows 客户端（最新构建）" --notes "自动构建版本（Commit: ${{ github.sha }}）"
-
-      - name: Upload Windows Artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: xuezhang-cloud-windows-x64
-          path: ./dist
-          overwrite: true
-          retention-days: 30

@@ -6,8 +6,9 @@ import 'xuezhang_controller.dart';
 import 'xuezhang_theme.dart';
 
 /// 智能续费弹窗：
-/// - 沿用用户当前套餐的后台真实价格
-/// - 仅提供 >= 当前套餐周期的续费选项（年付只显示年付，不显示月付/季付；月付显示月/季/半年/年）
+/// - 沿用用户当前套餐后台价格
+/// - 仅提供 >= 当前套餐周期的续费选项（年付不显示月付/季付）
+/// - 软件内直接选择支付方式（支付宝/微信/USDT 等）并一步直跳支付网关，免去重新登录官网
 class XuezhangRenewalModal extends ConsumerStatefulWidget {
   const XuezhangRenewalModal({
     super.key,
@@ -24,10 +25,11 @@ class XuezhangRenewalModal extends ConsumerStatefulWidget {
 class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
   bool _loading = true;
   bool _submitting = false;
-  bool _orderOpened = false;
+  bool _gatewayOpened = false;
   String? _error;
   XboardRenewalContext? _context;
   String? _selectedPeriodKey;
+  int? _selectedMethodId;
 
   @override
   void initState() {
@@ -46,6 +48,9 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
       setState(() {
         _context = ctx;
         _selectedPeriodKey = ctx.options.first.periodKey;
+        _selectedMethodId = ctx.paymentMethods.isNotEmpty
+            ? ctx.paymentMethods.first.id
+            : null;
         _loading = false;
       });
     } catch (e) {
@@ -57,7 +62,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
     }
   }
 
-  Future<void> _submitOrder() async {
+  Future<void> _submitCheckout() async {
     final ctx = _context;
     final period = _selectedPeriodKey;
     if (ctx == null || period == null || _submitting) return;
@@ -66,14 +71,28 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
       _error = null;
     });
     try {
-      await ref.read(xuezhangProvider.notifier).createAndOpenRenewalOrder(
-            planId: ctx.planId,
-            periodKey: period,
-          );
+      final res =
+          await ref.read(xuezhangProvider.notifier).checkoutRenewalOrder(
+                planId: ctx.planId,
+                periodKey: period,
+                paymentMethodId: _selectedMethodId,
+              );
       if (!mounted) return;
+      if (res.type == -1) {
+        // 余额抵扣直接完成
+        await ref
+            .read(xuezhangProvider.notifier)
+            .syncIfNeeded(forceProfileUpdate: true, silent: true);
+        if (!mounted) return;
+        ref
+            .read(xuezhangProvider.notifier)
+            .showToast('续费成功！有效期已更新', level: XuezhangToastLevel.success);
+        widget.onClose();
+        return;
+      }
       setState(() {
         _submitting = false;
-        _orderOpened = true;
+        _gatewayOpened = true;
       });
     } catch (e) {
       if (!mounted) return;
@@ -97,18 +116,15 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
   Widget build(BuildContext context) {
     return Stack(
       children: [
-        // 半透明暖棕背景遮罩
         Positioned.fill(
           child: GestureDetector(
             onTap: widget.onClose,
-            child: Container(
-              color: const Color(0x551A1311),
-            ),
+            child: Container(color: const Color(0x551A1311)),
           ),
         ),
         Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
+            constraints: const BoxConstraints(maxWidth: 440),
             child: Padding(
               padding: const EdgeInsets.all(20),
               child: WarmGlassCard(
@@ -163,7 +179,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 28),
                         child: Text(
-                          '正在获取您的套餐续费方案...',
+                          '正在获取您的套餐续费方案与支付通道...',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             color: XuezhangPalette.inkMuted,
@@ -209,11 +225,11 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                       ),
                       const SizedBox(height: 16),
                       const Text(
-                        '请选择续费周期（沿用当前套餐资费）：',
+                        '1. 选择续费周期（沿用当前套餐资费）：',
                         style: TextStyle(
                           color: XuezhangPalette.inkSoft,
                           fontSize: 12,
-                          fontWeight: FontWeight.w500,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
                       const SizedBox(height: 10),
@@ -231,6 +247,32 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                             ),
                         ],
                       ),
+                      if (_context!.paymentMethods.isNotEmpty) ...[
+                        const SizedBox(height: 16),
+                        const Text(
+                          '2. 选择支付方式（直跳支付网关，无需重新登录）：',
+                          style: TextStyle(
+                            color: XuezhangPalette.inkSoft,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final method in _context!.paymentMethods)
+                              _PaymentMethodChip(
+                                method: method,
+                                selected: _selectedMethodId == method.id,
+                                onTap: () => setState(
+                                  () => _selectedMethodId = method.id,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
                     ],
                     if (_error != null) ...[
                       const SizedBox(height: 14),
@@ -252,7 +294,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                         ),
                       ),
                     ],
-                    if (_orderOpened) ...[
+                    if (_gatewayOpened) ...[
                       const SizedBox(height: 14),
                       Container(
                         padding: const EdgeInsets.symmetric(
@@ -264,7 +306,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                           borderRadius: BorderRadius.circular(10),
                         ),
                         child: const Text(
-                          '已在浏览器为您打开支付页面，支付完成后请点击下方按钮同步最新到期时间。',
+                          '已为您直达支付网关收银台，完成付款后点击下方按钮即可自动刷新到期时间。',
                           style: TextStyle(
                             color: XuezhangPalette.tealDeep,
                             fontSize: 12,
@@ -274,7 +316,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                       ),
                     ],
                     const SizedBox(height: 20),
-                    if (_orderOpened)
+                    if (_gatewayOpened)
                       MouseRegion(
                         cursor: SystemMouseCursors.click,
                         child: GestureDetector(
@@ -287,7 +329,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: const Text(
-                              '我已完成支付，刷新到期时间',
+                              '我已完成支付，立即刷新到期时间',
                               style: TextStyle(
                                 color: Color(0xFFFFFFFF),
                                 fontSize: 14,
@@ -300,10 +342,10 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                     else if (_context != null)
                       MouseRegion(
                         cursor: _submitting
-                            ? SystemMouseCursors.basic
+                            ? SystemMouseCursors.wait
                             : SystemMouseCursors.click,
                         child: GestureDetector(
-                          onTap: _submitting ? null : _submitOrder,
+                          onTap: _submitting ? null : _submitCheckout,
                           child: Container(
                             height: 44,
                             alignment: Alignment.center,
@@ -317,7 +359,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                               borderRadius: BorderRadius.circular(12),
                             ),
                             child: Text(
-                              _submitting ? '正在生成订单...' : '立即前往支付续费',
+                              _submitting ? '正在拉起支付网关...' : '立即前往支付网关付款',
                               style: const TextStyle(
                                 color: Color(0xFFFFFFFF),
                                 fontSize: 14,
@@ -421,6 +463,54 @@ class _PeriodOptionChip extends StatelessWidget {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PaymentMethodChip extends StatelessWidget {
+  const _PaymentMethodChip({
+    required this.method,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final XboardPaymentMethod method;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          decoration: BoxDecoration(
+            color: selected
+                ? XuezhangPalette.tealSoftBg
+                : const Color(0xF5FFFFFF),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: selected
+                  ? XuezhangPalette.teal
+                  : XuezhangPalette.warmOutline,
+              width: selected ? 1.5 : 1.0,
+            ),
+          ),
+          child: Text(
+            method.name,
+            style: TextStyle(
+              color: selected
+                  ? XuezhangPalette.tealDeep
+                  : XuezhangPalette.inkSoft,
+              fontSize: 13,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            ),
           ),
         ),
       ),

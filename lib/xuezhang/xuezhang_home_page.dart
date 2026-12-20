@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:fl_clash/models/models.dart';
@@ -20,6 +21,7 @@ class XuezhangHomePage extends ConsumerStatefulWidget {
 
 class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
   bool _drawerOpen = false;
+  bool _modeModalOpen = false;
   bool _renewalOpen = false;
   int _expertTapCount = 0;
   DateTime? _lastExpertTap;
@@ -43,13 +45,16 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
   Widget build(BuildContext context) {
     final xz = ref.watch(xuezhangProvider);
     final controller = ref.read(xuezhangProvider.notifier);
-    final isRunning =
-        ref.watch(runTimeProvider.select((value) => value != null));
+    final runTimeMs = ref.watch(runTimeProvider);
+    final isRunning = runTimeMs != null;
     final tunEnabled = ref.watch(
       patchClashConfigProvider.select((state) => state.tun.enable),
     );
     final groups = ref.watch(groupsProvider);
     final selectedMap = ref.watch(selectedMapProvider);
+    final traffics = ref.watch(trafficsProvider);
+    final latestTraffic =
+        traffics.list.isNotEmpty ? traffics.list.last : const Traffic();
 
     final mainGroup = controller.resolveMainGroup(groups);
     final rawSelectedName = mainGroup != null
@@ -63,10 +68,10 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
     return WarmSunlitBackground(
       child: Stack(
         children: [
-          // 主内容区域（始终可见，线路侧栏从右侧滑出不遮挡主视角）
+          // 主内容区域
           Center(
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 520),
+              constraints: const BoxConstraints(maxWidth: 580),
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(26, 22, 26, 18),
                 child: Column(
@@ -163,99 +168,131 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
                       ],
                     ),
 
-                    const SizedBox(height: 18),
+                    const SizedBox(height: 16),
 
-                    // 套餐磨砂卡片（含到期时间旁「续费」按钮 + >=1000G 显示不限流量）
+                    // 套餐磨砂卡片（含到期时间旁「续费」按钮）
                     if (xz.subscribeInfo != null)
                       _PlanGlassCard(
                         info: xz.subscribeInfo!,
                         onRenewTap: () => setState(() => _renewalOpen = true),
                       ),
 
-                    // 中央呼吸发光连接大开关
+                    // 中央空白区：浮动提示（不遮挡顶部）+ 链条连接大开关 + 时长 + 实时网速
                     Expanded(
-                      child: Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _WarmConnectOrb(
-                              isRunning: isRunning,
-                              isBusy: xz.isTogglingConnection,
-                              onTap: () => controller.toggleConnection(),
-                            ),
-                            const SizedBox(height: 22),
-                            // 状态胶囊
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                color: XuezhangPalette.glassLight,
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(
-                                  color: isRunning
-                                      ? XuezhangPalette.teal.withValues(
-                                          alpha: 0.35,
-                                        )
-                                      : XuezhangPalette.glassBorder,
+                      child: Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          // 提示气泡放在套餐卡下方空白处，绝不遮挡顶部标题和底部按钮
+                          if (xz.toast != null)
+                            Positioned(
+                              top: 14,
+                              left: 0,
+                              right: 0,
+                              child: Center(
+                                child: _WarmToastBanner(
+                                  toast: xz.toast!,
+                                  onDismiss: () => controller.dismissToast(),
                                 ),
                               ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Container(
-                                    width: 8,
-                                    height: 8,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: isRunning
-                                          ? XuezhangPalette.teal
-                                          : XuezhangPalette.inkMuted
-                                              .withValues(alpha: 0.45),
-                                    ),
+                            ),
+
+                          Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const SizedBox(height: 18),
+                              // 链条咬合/断开动效主开关
+                              _ChainConnectOrb(
+                                isRunning: isRunning,
+                                isBusy: xz.isTogglingConnection,
+                                isVerified: xz.isProxyVerified,
+                                onTap: () => controller.toggleConnection(),
+                              ),
+                              const SizedBox(height: 18),
+
+                              // 连接状态与线路胶囊
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 7,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: XuezhangPalette.glassLight,
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: isRunning
+                                        ? (xz.isProxyVerified
+                                            ? XuezhangPalette.teal
+                                                .withValues(alpha: 0.4)
+                                            : XuezhangPalette.gold
+                                                .withValues(alpha: 0.5))
+                                        : XuezhangPalette.glassBorder,
                                   ),
-                                  const SizedBox(width: 8),
-                                  Flexible(
-                                    child: Text(
-                                      isRunning
-                                          ? '已连接 · $displaySelectedName'
-                                          : '未连接 · 默认线路：$displaySelectedName',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: XuezhangPalette.inkSoft,
-                                        fontSize: 13,
-                                        fontWeight: FontWeight.w500,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      width: 8,
+                                      height: 8,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: isRunning
+                                            ? (xz.isProxyVerified
+                                                ? XuezhangPalette.teal
+                                                : XuezhangPalette.gold)
+                                            : XuezhangPalette.inkMuted
+                                                .withValues(alpha: 0.4),
                                       ),
                                     ),
-                                  ),
-                                ],
+                                    const SizedBox(width: 8),
+                                    Flexible(
+                                      child: Text(
+                                        isRunning
+                                            ? '${xz.isProxyVerified ? "已连接" : "已启动"} · $displaySelectedName'
+                                            : '未连接 · 默认线路：$displaySelectedName',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: XuezhangPalette.inkSoft,
+                                          fontSize: 13,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                          ],
-                        ),
+
+                              const SizedBox(height: 12),
+
+                              // 真实网速 + 本次连接时长 / 上次已使用时长
+                              _LiveSpeedAndDurationBar(
+                                isRunning: isRunning,
+                                runTimeMs: runTimeMs,
+                                lastSessionDurationMs: xz.lastSessionDurationMs,
+                                upBytesPerSec: latestTraffic.up.toInt(),
+                                downBytesPerSec: latestTraffic.down.toInt(),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
                     ),
 
-                    // 底部仅两个高级磨砂按钮：1. 模式选择（带 i 悬停说明）  2. 线路选择（触发右侧滑出栏）
+                    // 底部 3 栏磨砂操作卡：1. 模式选择（弹窗）  2. 线路选择（侧栏）  3. 更新订阅（含更新时间）
                     Row(
                       children: [
                         Expanded(
+                          flex: 10,
                           child: _ModeActionCard(
                             mode: currentMode,
                             isSwitching: xz.isSwitchingMode,
-                            onTap: () {
-                              final next =
-                                  currentMode == XuezhangProxyMode.normal
-                                      ? XuezhangProxyMode.tun
-                                      : XuezhangProxyMode.normal;
-                              controller.setProxyMode(next);
-                            },
+                            onTap: () => setState(() => _modeModalOpen = true),
                           ),
                         ),
-                        const SizedBox(width: 14),
+                        const SizedBox(width: 10),
                         Expanded(
+                          flex: 11,
                           child: _LineActionCard(
                             selectedLabel: displaySelectedName,
                             isOpen: _drawerOpen,
@@ -271,12 +308,21 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
                             },
                           ),
                         ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          flex: 9,
+                          child: _SyncSubActionCard(
+                            isSyncing: xz.isSyncing,
+                            lastSyncAt: xz.lastSyncAt,
+                            onTap: () => controller.manualSyncSubscription(),
+                          ),
+                        ),
                       ],
                     ),
 
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 14),
 
-                    // 底部小字（FlClash - 学长云定制版，连点 5 次进入原版排障界面）
+                    // 底部小字（FlClash - 学长云定制版，连点 5 次进入原版 FlClash 排障界面）
                     Center(
                       child: GestureDetector(
                         onTap: _handleBrandSubtitleTap,
@@ -296,19 +342,13 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
             ),
           ),
 
-          // 右侧滑出式线路选择侧栏（半透明轻遮罩 + 平滑动画，不遮挡左侧主界面）
+          // 右侧滑出式线路选择侧栏
           if (mainGroup != null) ...[
             if (_drawerOpen)
               Positioned.fill(
                 child: GestureDetector(
                   onTap: () => setState(() => _drawerOpen = false),
-                  child: AnimatedOpacity(
-                    duration: const Duration(milliseconds: 220),
-                    opacity: _drawerOpen ? 1.0 : 0.0,
-                    child: Container(
-                      color: const Color(0x2A1A1311),
-                    ),
-                  ),
+                  child: Container(color: const Color(0x2A1A1311)),
                 ),
               ),
             AnimatedPositioned(
@@ -335,21 +375,23 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
             ),
           ],
 
-          // 顶部浮动状态反馈 Toast（操作成功 / 警告 / 异常报错清晰可见）
-          if (xz.toast != null)
-            Positioned(
-              top: 16,
-              left: 24,
-              right: 24,
-              child: Center(
-                child: _WarmToastBanner(
-                  toast: xz.toast!,
-                  onDismiss: () => controller.dismissToast(),
-                ),
+          // 模式选择弹窗（不再点完直接切换，清晰展示普通模式 vs 虚拟网卡区别）
+          if (_modeModalOpen)
+            Positioned.fill(
+              child: _ModePickerModal(
+                currentMode: currentMode,
+                isSwitching: xz.isSwitchingMode,
+                onClose: () => setState(() => _modeModalOpen = false),
+                onSelect: (mode) async {
+                  setState(() => _modeModalOpen = false);
+                  if (mode != currentMode) {
+                    await controller.setProxyMode(mode);
+                  }
+                },
               ),
             ),
 
-          // 智能续费弹窗
+          // 智能续费弹窗（含支付方式选择直跳支付网关）
           if (_renewalOpen)
             Positioned.fill(
               child: XuezhangRenewalModal(
@@ -362,32 +404,85 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
   }
 }
 
-/// 中央暖阳呼吸大开关按钮
-class _WarmConnectOrb extends StatefulWidget {
-  const _WarmConnectOrb({
+/// 链条咬合/断开动效主开关：
+/// - 断开时：色调沉稳柔暗，链环明显分离断开
+/// - 已连接：青绿高亮能量感，链环紧密咬合锁死 + 呼吸光圈
+class _ChainConnectOrb extends StatefulWidget {
+  const _ChainConnectOrb({
     required this.isRunning,
     required this.isBusy,
+    required this.isVerified,
     required this.onTap,
   });
 
   final bool isRunning;
   final bool isBusy;
+  final bool isVerified;
   final VoidCallback onTap;
 
   @override
-  State<_WarmConnectOrb> createState() => _WarmConnectOrbState();
+  State<_ChainConnectOrb> createState() => _ChainConnectOrbState();
 }
 
-class _WarmConnectOrbState extends State<_WarmConnectOrb> {
+class _ChainConnectOrbState extends State<_ChainConnectOrb>
+    with TickerProviderStateMixin {
   bool _hovered = false;
+  late final AnimationController _linkCtrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 420),
+    value: widget.isRunning ? 1.0 : 0.0,
+  );
+  late final AnimationController _pulseCtrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1800),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.isRunning || widget.isBusy) {
+      _pulseCtrl.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void didUpdateWidget(_ChainConnectOrb oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.isRunning != oldWidget.isRunning) {
+      if (widget.isRunning) {
+        _linkCtrl.forward();
+      } else {
+        _linkCtrl.reverse();
+      }
+    }
+    if (widget.isRunning || widget.isBusy) {
+      if (!_pulseCtrl.isAnimating) {
+        _pulseCtrl.repeat(reverse: true);
+      }
+    } else {
+      _pulseCtrl.stop();
+      _pulseCtrl.value = 0.0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _linkCtrl.dispose();
+    _pulseCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final activeColors = widget.isRunning
-        ? const <Color>[XuezhangPalette.teal, XuezhangPalette.tealDeep]
-        : const <Color>[XuezhangPalette.coral1, XuezhangPalette.coral2];
-    final glowColor =
-        widget.isRunning ? XuezhangPalette.teal : XuezhangPalette.coral1;
+    final isConnected = widget.isRunning;
+    final activeColors = isConnected
+        ? (widget.isVerified
+            ? const <Color>[XuezhangPalette.teal, XuezhangPalette.tealDeep]
+            : const <Color>[XuezhangPalette.gold, Color(0xFFB36E22)])
+        : const <Color>[Color(0xFF8B776F), Color(0xFF6B5952)];
+    final glowColor = isConnected
+        ? (widget.isVerified ? XuezhangPalette.teal : XuezhangPalette.gold)
+        : const Color(0xFF8B776F);
 
     return MouseRegion(
       cursor: widget.isBusy
@@ -401,71 +496,491 @@ class _WarmConnectOrbState extends State<_WarmConnectOrb> {
           duration: const Duration(milliseconds: 200),
           curve: Curves.easeOutCubic,
           scale: _hovered && !widget.isBusy ? 1.04 : 1.0,
-          child: Container(
-            width: 208,
-            height: 208,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: glowColor.withValues(alpha: widget.isRunning ? 0.14 : 0.1),
-              border: Border.all(
-                color: glowColor.withValues(alpha: 0.22),
-                width: 1.5,
+          child: AnimatedBuilder(
+            animation: Listenable.merge(<Listenable>[_linkCtrl, _pulseCtrl]),
+            builder: (context, _) {
+              final pulse = _pulseCtrl.value;
+              final linkProgress = Curves.easeOutBack
+                  .transform(_linkCtrl.value)
+                  .clamp(0.0, 1.0);
+              return Container(
+                width: 210,
+                height: 210,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: glowColor.withValues(
+                    alpha: isConnected ? (0.10 + pulse * 0.09) : 0.07,
+                  ),
+                  border: Border.all(
+                    color: glowColor.withValues(
+                      alpha: isConnected ? (0.25 + pulse * 0.2) : 0.16,
+                    ),
+                    width: 1.5,
+                  ),
+                ),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 300),
+                  curve: Curves.easeOutCubic,
+                  width: 172,
+                  height: 172,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: activeColors,
+                    ),
+                    border: Border.all(
+                      color: const Color(0x66FFFFFF),
+                      width: 2,
+                    ),
+                    boxShadow: <BoxShadow>[
+                      BoxShadow(
+                        color: glowColor.withValues(
+                          alpha: isConnected ? 0.38 : 0.22,
+                        ),
+                        blurRadius: isConnected ? 34 : 18,
+                        spreadRadius: isConnected ? 2 : 0,
+                        offset: const Offset(0, 12),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      // 自定义链条咬合 / 断开图标动效
+                      SizedBox(
+                        width: 68,
+                        height: 38,
+                        child: CustomPaint(
+                          painter: _ChainLinkPainter(progress: linkProgress),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        widget.isBusy
+                            ? (isConnected ? '正在断开...' : '正在连接...')
+                            : (isConnected ? '已连接' : '点击连接'),
+                        style: const TextStyle(
+                          color: Color(0xFFFFFFFF),
+                          fontSize: 22,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        widget.isBusy
+                            ? '正在检测连通性'
+                            : (isConnected ? '点击断开网络' : '链路已断开 · 点击连接'),
+                        style: const TextStyle(
+                          color: Color(0xDDFFFFFF),
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 绘制双环链条：progress=0 时左右分离断开，progress=1 时紧密咬合成完整链条
+class _ChainLinkPainter extends CustomPainter {
+  const _ChainLinkPainter({required this.progress});
+
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = const Color(0xFFFFFFFF)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.2
+      ..strokeCap = StrokeCap.round;
+
+    final cx = size.width / 2;
+    final cy = size.height / 2;
+    // 分离距离：断开时各向外移 7px，咬合时重叠紧锁
+    final gap = lerpDouble(7.5, -2.5, progress) ?? 0.0;
+    final tilt = lerpDouble(0.22, 0.0, progress) ?? 0.0;
+
+    // 左链环
+    canvas.save();
+    canvas.translate(cx - 12 - gap, cy);
+    canvas.rotate(-tilt);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(-12, -8, 24, 16),
+        const Radius.circular(8),
+      ),
+      paint,
+    );
+    canvas.restore();
+
+    // 右链环
+    canvas.save();
+    canvas.translate(cx + 12 + gap, cy);
+    canvas.rotate(tilt);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        const Rect.fromLTWH(-12, -8, 24, 16),
+        const Radius.circular(8),
+      ),
+      paint,
+    );
+    canvas.restore();
+
+    // 咬合时的中间锁扣线 / 断开时的断裂闪光点
+    if (progress > 0.65) {
+      final linkPaint = Paint()
+        ..color = Color.fromRGBO(255, 255, 255, ((progress - 0.65) / 0.35).clamp(0.0, 1.0))
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3.0
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(Offset(cx - 6, cy), Offset(cx + 6, cy), linkPaint);
+    } else {
+      final breakAlpha = ((0.65 - progress) / 0.65).clamp(0.0, 1.0) * 0.7;
+      final breakPaint = Paint()
+        ..color = Color.fromRGBO(255, 255, 255, breakAlpha)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0
+        ..strokeCap = StrokeCap.round;
+      // 两条小斜线表示断开感
+      canvas.drawLine(
+        Offset(cx - 2, cy - 11),
+        Offset(cx + 2, cy - 15),
+        breakPaint,
+      );
+      canvas.drawLine(
+        Offset(cx - 2, cy + 11),
+        Offset(cx + 2, cy + 15),
+        breakPaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ChainLinkPainter oldDelegate) =>
+      (oldDelegate.progress - progress).abs() > 0.001;
+}
+
+/// 真实网速 + 本次连接时长 / 断开后上次已使用时长
+class _LiveSpeedAndDurationBar extends StatelessWidget {
+  const _LiveSpeedAndDurationBar({
+    required this.isRunning,
+    required this.runTimeMs,
+    required this.lastSessionDurationMs,
+    required this.upBytesPerSec,
+    required this.downBytesPerSec,
+  });
+
+  final bool isRunning;
+  final int? runTimeMs;
+  final int? lastSessionDurationMs;
+  final int upBytesPerSec;
+  final int downBytesPerSec;
+
+  @override
+  Widget build(BuildContext context) {
+    if (isRunning) {
+      return Wrap(
+        alignment: WrapAlignment.center,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 14,
+        runSpacing: 6,
+        children: [
+          _MiniMetricPill(
+            label: '本次连接',
+            value: _formatDuration(runTimeMs ?? 0),
+            valueColor: XuezhangPalette.espresso,
+          ),
+          _MiniMetricPill(
+            label: '↑ 上传',
+            value: _formatSpeed(upBytesPerSec),
+            valueColor: XuezhangPalette.inkSoft,
+          ),
+          _MiniMetricPill(
+            label: '↓ 下载',
+            value: _formatSpeed(downBytesPerSec),
+            valueColor: XuezhangPalette.tealDeep,
+          ),
+        ],
+      );
+    }
+
+    if (lastSessionDurationMs != null && lastSessionDurationMs! > 0) {
+      return _MiniMetricPill(
+        label: '上次已使用时长',
+        value: _formatDuration(lastSessionDurationMs!),
+        valueColor: XuezhangPalette.inkMuted,
+      );
+    }
+
+    return const SizedBox(height: 24);
+  }
+
+  String _formatDuration(int ms) {
+    final totalSec = math.max(0, ms ~/ 1000);
+    final h = (totalSec ~/ 3600).toString().padLeft(2, '0');
+    final m = ((totalSec % 3600) ~/ 60).toString().padLeft(2, '0');
+    final s = (totalSec % 60).toString().padLeft(2, '0');
+    return '$h:$m:$s';
+  }
+
+  String _formatSpeed(int bytesPerSec) {
+    if (bytesPerSec >= 1024 * 1024) {
+      return '${(bytesPerSec / (1024 * 1024)).toStringAsFixed(1)} MB/s';
+    }
+    if (bytesPerSec >= 1024) {
+      return '${(bytesPerSec / 1024).toStringAsFixed(1)} KB/s';
+    }
+    return '$bytesPerSec B/s';
+  }
+}
+
+class _MiniMetricPill extends StatelessWidget {
+  const _MiniMetricPill({
+    required this.label,
+    required this.value,
+    required this.valueColor,
+  });
+
+  final String label;
+  final String value;
+  final Color valueColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+      decoration: BoxDecoration(
+        color: XuezhangPalette.glassLight,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: XuezhangPalette.glassBorder),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '$label ',
+            style: const TextStyle(
+              color: XuezhangPalette.inkMuted,
+              fontSize: 11,
+            ),
+          ),
+          Text(
+            value,
+            style: TextStyle(
+              color: valueColor,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              fontFeatures: const <FontFeature>[FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 模式选择弹窗（点击底部「模式选择」后弹出，清晰对比普通模式与虚拟网卡模式）
+class _ModePickerModal extends StatelessWidget {
+  const _ModePickerModal({
+    required this.currentMode,
+    required this.isSwitching,
+    required this.onClose,
+    required this.onSelect,
+  });
+
+  final XuezhangProxyMode currentMode;
+  final bool isSwitching;
+  final VoidCallback onClose;
+  final Future<void> Function(XuezhangProxyMode mode) onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: GestureDetector(
+            onTap: onClose,
+            child: Container(color: const Color(0x501A1311)),
+          ),
+        ),
+        Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: WarmGlassCard(
+                strong: true,
+                borderRadius: 24,
+                padding: const EdgeInsets.all(22),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        const Text(
+                          '选择代理模式',
+                          style: TextStyle(
+                            color: XuezhangPalette.espresso,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const Spacer(),
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            onTap: onClose,
+                            child: Container(
+                              width: 28,
+                              height: 28,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: XuezhangPalette.inkMuted.withValues(
+                                  alpha: 0.12,
+                                ),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: const Text(
+                                '×',
+                                style: TextStyle(
+                                  color: XuezhangPalette.inkSoft,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.0,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    _ModeOptionTile(
+                      title: '普通模式（日常推荐）',
+                      badge: '推荐',
+                      badgeColor: XuezhangPalette.teal,
+                      description:
+                          '仅代理浏览器与常用软件，国内网站、微信、淘宝直连不卡顿，免管理员权限，适合 95% 日常使用场景。',
+                      selected: currentMode == XuezhangProxyMode.normal,
+                      onTap: () => onSelect(XuezhangProxyMode.normal),
+                    ),
+                    const SizedBox(height: 12),
+                    _ModeOptionTile(
+                      title: '虚拟网卡模式（TUN 全局应用）',
+                      badge: '进阶',
+                      badgeColor: XuezhangPalette.coral1,
+                      description:
+                          '接管全电脑所有软件、游戏、客户端与命令行流量。注意：开启后可能导致部分国内软件变慢或无法联网，仅在普通模式无法代理某些软件时再开启。',
+                      selected: currentMode == XuezhangProxyMode.tun,
+                      onTap: () => onSelect(XuezhangProxyMode.tun),
+                    ),
+                  ],
+                ),
               ),
             ),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 280),
-              curve: Curves.easeOutCubic,
-              width: 174,
-              height: 174,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: activeColors,
-                ),
-                border: Border.all(
-                  color: const Color(0x66FFFFFF),
-                  width: 2,
-                ),
-                boxShadow: <BoxShadow>[
-                  BoxShadow(
-                    color: glowColor.withValues(alpha: 0.38),
-                    blurRadius: 34,
-                    spreadRadius: 2,
-                    offset: const Offset(0, 14),
-                  ),
-                ],
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ModeOptionTile extends StatelessWidget {
+  const _ModeOptionTile({
+    required this.title,
+    required this.badge,
+    required this.badgeColor,
+    required this.description,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String title;
+  final String badge;
+  final Color badgeColor;
+  final String description;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.all(15),
+          decoration: BoxDecoration(
+            color: selected
+                ? badgeColor.withValues(alpha: 0.09)
+                : const Color(0xF5FFFFFF),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: selected ? badgeColor : XuezhangPalette.warmOutline,
+              width: selected ? 1.6 : 1.0,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
                 children: [
-                  Text(
-                    widget.isBusy
-                        ? (widget.isRunning ? '正在断开...' : '正在连接...')
-                        : (widget.isRunning ? '已连接' : '点击连接'),
-                    style: const TextStyle(
-                      color: Color(0xFFFFFFFF),
-                      fontSize: 24,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.5,
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: TextStyle(
+                        color: selected
+                            ? XuezhangPalette.espresso
+                            : XuezhangPalette.ink,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
-                  const SizedBox(height: 6),
-                  Text(
-                    widget.isBusy
-                        ? '请稍候'
-                        : (widget.isRunning ? '点击断开网络' : '一键畅游全球'),
-                    style: const TextStyle(
-                      color: Color(0xE0FFFFFF),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: badgeColor.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      selected ? '当前使用' : badge,
+                      style: TextStyle(
+                        color: badgeColor,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ),
                 ],
               ),
-            ),
+              const SizedBox(height: 6),
+              Text(
+                description,
+                style: const TextStyle(
+                  color: XuezhangPalette.inkSoft,
+                  fontSize: 12,
+                  height: 1.45,
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -488,7 +1003,7 @@ class _PlanGlassCard extends StatelessWidget {
     final expireText = _formatExpire(info.expireDate);
 
     return WarmGlassCard(
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 15),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
       borderRadius: 20,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -584,9 +1099,8 @@ class _PlanGlassCard extends StatelessWidget {
               ),
             ],
           ),
-          // 仅在非不限流量套餐（< 1000G）时展示已用/总流量与进度条
           if (!info.isUnlimitedPlan && info.transferEnableBytes > 0) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: 11),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -664,7 +1178,7 @@ class _PlanGlassCard extends StatelessWidget {
   }
 }
 
-/// 底部模式选择卡片（含 `i` 悬停提示 + TUN 大白话说明）
+/// 底部 1：模式选择卡片（点击弹出模式选择窗口）
 class _ModeActionCard extends StatelessWidget {
   const _ModeActionCard({
     required this.mode,
@@ -686,8 +1200,8 @@ class _ModeActionCard extends StatelessWidget {
         child: WarmGlassCard(
           highlighted: isTun,
           highlightColor: XuezhangPalette.coral1,
-          borderRadius: 18,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          borderRadius: 16,
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -697,37 +1211,29 @@ class _ModeActionCard extends StatelessWidget {
                     '模式选择',
                     style: TextStyle(
                       color: XuezhangPalette.espresso,
-                      fontSize: 15,
+                      fontSize: 14,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 5),
                   const WarmInfoBadge(
                     title: '普通模式 vs 虚拟网卡（TUN）',
-                    tooltipWidth: 300,
+                    tooltipWidth: 290,
                     content:
-                        '• 普通模式（推荐）：仅代理浏览器与常用软件，国内网站和微信直连不卡顿，日常上网首选。\n'
-                        '• 虚拟网卡模式（TUN）：强制接管全电脑所有软件、游戏与终端流量；注意开启后可能导致部分国内网站变慢或无法访问，仅在普通模式无法代理某些软件时再开启。',
-                  ),
-                  const Spacer(),
-                  Text(
-                    isSwitching ? '切换中' : '点此切换',
-                    style: const TextStyle(
-                      color: XuezhangPalette.inkMuted,
-                      fontSize: 11,
-                    ),
+                        '• 普通模式（推荐）：仅代理浏览器与常用软件，国内网站和微信直连不卡顿。\n'
+                        '• 虚拟网卡模式（TUN）：接管全电脑所有软件与游戏，可能导致部分国内流量变慢，仅必要时开启。',
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 5),
               Text(
-                isTun ? '虚拟网卡（接管全电脑软件）' : '普通模式（日常推荐）',
+                isTun ? '虚拟网卡（全应用）' : '普通模式（推荐）',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color:
                       isTun ? XuezhangPalette.coral2 : XuezhangPalette.tealDeep,
-                  fontSize: 12,
+                  fontSize: 11,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -739,7 +1245,7 @@ class _ModeActionCard extends StatelessWidget {
   }
 }
 
-/// 底部线路选择卡片（点击滑出右侧边栏）
+/// 底部 2：线路选择卡片（点击滑出右侧边栏）
 class _LineActionCard extends StatelessWidget {
   const _LineActionCard({
     required this.selectedLabel,
@@ -760,8 +1266,8 @@ class _LineActionCard extends StatelessWidget {
         child: WarmGlassCard(
           highlighted: isOpen,
           highlightColor: XuezhangPalette.teal,
-          borderRadius: 18,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          borderRadius: 16,
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -771,7 +1277,7 @@ class _LineActionCard extends StatelessWidget {
                     '线路选择',
                     style: TextStyle(
                       color: XuezhangPalette.espresso,
-                      fontSize: 15,
+                      fontSize: 14,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -785,14 +1291,14 @@ class _LineActionCard extends StatelessWidget {
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 5),
               Text(
                 selectedLabel,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   color: XuezhangPalette.inkSoft,
-                  fontSize: 12,
+                  fontSize: 11,
                   fontWeight: FontWeight.w600,
                 ),
               ),
@@ -801,6 +1307,72 @@ class _LineActionCard extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// 底部 3：更新订阅卡片（带最近一次更新时间显示，手动或自动更新都会刷新）
+class _SyncSubActionCard extends StatelessWidget {
+  const _SyncSubActionCard({
+    required this.isSyncing,
+    required this.lastSyncAt,
+    required this.onTap,
+  });
+
+  final bool isSyncing;
+  final DateTime? lastSyncAt;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: isSyncing ? SystemMouseCursors.wait : SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: isSyncing ? null : onTap,
+        child: WarmGlassCard(
+          highlighted: isSyncing,
+          highlightColor: XuezhangPalette.coral1,
+          borderRadius: 16,
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                isSyncing ? '更新中...' : '更新订阅',
+                style: const TextStyle(
+                  color: XuezhangPalette.espresso,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 5),
+              Text(
+                _formatLastSync(lastSyncAt),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: XuezhangPalette.inkMuted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _formatLastSync(DateTime? time) {
+    if (time == null) return '上次：尚未更新';
+    final diff = DateTime.now().difference(time);
+    if (diff.inMinutes < 1) return '上次：刚刚';
+    if (diff.inMinutes < 60) return '上次：${diff.inMinutes}分钟前';
+    final hh = time.hour.toString().padLeft(2, '0');
+    final mm = time.minute.toString().padLeft(2, '0');
+    if (diff.inHours < 24 && time.day == DateTime.now().day) {
+      return '上次：今天 $hh:$mm';
+    }
+    return '上次：${time.month}/${time.day} $hh:$mm';
   }
 }
 
@@ -849,7 +1421,6 @@ class _NodeSideDrawer extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // 侧栏标题 + 延迟说明 `i` 提示 + 「测试线路」按钮 + 关闭
               Row(
                 children: [
                   const Text(
@@ -1068,7 +1639,7 @@ class _NodeDrawerTile extends ConsumerWidget {
   }
 }
 
-/// 顶部暖阳磨砂 Toast 提示胶囊
+/// 空白区暖阳磨砂 Toast 提示胶囊（绝不遮挡顶栏与按钮）
 class _WarmToastBanner extends StatelessWidget {
   const _WarmToastBanner({
     required this.toast,
@@ -1106,18 +1677,18 @@ class _WarmToastBanner extends StatelessWidget {
     return GestureDetector(
       onTap: onDismiss,
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 480),
+        constraints: const BoxConstraints(maxWidth: 460),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
           decoration: BoxDecoration(
             color: bg,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(color: border),
             boxShadow: const <BoxShadow>[
               BoxShadow(
-                color: Color(0x221A1311),
-                blurRadius: 18,
-                offset: Offset(0, 6),
+                color: Color(0x1E1A1311),
+                blurRadius: 16,
+                offset: Offset(0, 5),
               ),
             ],
           ),
@@ -1126,7 +1697,7 @@ class _WarmToastBanner extends StatelessWidget {
             textAlign: TextAlign.center,
             style: TextStyle(
               color: fg,
-              fontSize: 13,
+              fontSize: 12,
               fontWeight: FontWeight.w600,
             ),
           ),

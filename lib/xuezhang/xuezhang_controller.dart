@@ -11,9 +11,6 @@ import 'package:url_launcher/url_launcher.dart';
 import 'config.dart';
 import 'xboard_api.dart';
 
-/// 小白模式枚举：
-/// - normal: 普通模式（规则分流 + 系统代理，日常推荐，免管理员权限）
-/// - tun: 虚拟网卡模式（规则分流 + TUN 虚拟网卡，接管全电脑软件/游戏）
 enum XuezhangProxyMode {
   normal,
   tun,
@@ -46,8 +43,10 @@ class XuezhangState {
     this.isTestingDelay = false,
     this.isTogglingConnection = false,
     this.isSwitchingMode = false,
+    this.isProxyVerified = false,
     this.expertMode = false,
     this.hasManualSelection = false,
+    this.lastSessionDurationMs,
     this.session,
     this.subscribeInfo,
     this.profileId,
@@ -64,8 +63,10 @@ class XuezhangState {
   final bool isTestingDelay;
   final bool isTogglingConnection;
   final bool isSwitchingMode;
+  final bool isProxyVerified;
   final bool expertMode;
   final bool hasManualSelection;
+  final int? lastSessionDurationMs;
   final XboardSession? session;
   final XboardSubscribeInfo? subscribeInfo;
   final int? profileId;
@@ -84,8 +85,10 @@ class XuezhangState {
     bool? isTestingDelay,
     bool? isTogglingConnection,
     bool? isSwitchingMode,
+    bool? isProxyVerified,
     bool? expertMode,
     bool? hasManualSelection,
+    int? lastSessionDurationMs,
     XboardSession? session,
     bool clearSession = false,
     XboardSubscribeInfo? subscribeInfo,
@@ -108,8 +111,11 @@ class XuezhangState {
       isTestingDelay: isTestingDelay ?? this.isTestingDelay,
       isTogglingConnection: isTogglingConnection ?? this.isTogglingConnection,
       isSwitchingMode: isSwitchingMode ?? this.isSwitchingMode,
+      isProxyVerified: isProxyVerified ?? this.isProxyVerified,
       expertMode: expertMode ?? this.expertMode,
       hasManualSelection: hasManualSelection ?? this.hasManualSelection,
+      lastSessionDurationMs:
+          lastSessionDurationMs ?? this.lastSessionDurationMs,
       session: clearSession ? null : (session ?? this.session),
       subscribeInfo:
           clearSubscribeInfo ? null : (subscribeInfo ?? this.subscribeInfo),
@@ -329,9 +335,15 @@ class XuezhangController extends Notifier<XuezhangState> {
       clearError: true,
       clearStatus: true,
       clearToast: true,
+      isProxyVerified: false,
       expertMode: false,
       hasManualSelection: false,
     );
+  }
+
+  /// 手动点击「更新订阅」按钮
+  Future<void> manualSyncSubscription() async {
+    await syncIfNeeded(forceProfileUpdate: true, silent: false);
   }
 
   /// 同步套餐信息并在后台节点变化或到达 12 小时周期时自动静默更新订阅
@@ -391,12 +403,14 @@ class XuezhangController extends Notifier<XuezhangState> {
         latestHash ??= await _api.fetchSubscriptionHash(subInfo.subscribeUrl);
       }
 
+      final updatedSyncAt = shouldUpdateProfile ? now : state.lastSyncAt;
+
       await _persistAll(
         session: session,
         subscribeInfo: subInfo,
         profileId: profileId,
         lastSubHash: latestHash,
-        lastSyncAt: shouldUpdateProfile ? now : state.lastSyncAt,
+        lastSyncAt: updatedSyncAt,
         hasManualSelection: state.hasManualSelection,
       );
 
@@ -405,14 +419,14 @@ class XuezhangController extends Notifier<XuezhangState> {
         subscribeInfo: subInfo,
         profileId: profileId,
         lastSubHash: latestHash,
-        lastSyncAt: shouldUpdateProfile ? now : state.lastSyncAt,
+        lastSyncAt: updatedSyncAt,
         clearError: true,
       );
 
       if (nodeChanged) {
-        showToast('检测到后台线路更新，已自动为您同步最新节点', level: XuezhangToastLevel.info);
+        showToast('检测到后台线路变动，已自动更新为最新节点', level: XuezhangToastLevel.info);
       } else if (!silent) {
-        showToast('套餐与线路信息已刷新', level: XuezhangToastLevel.success);
+        showToast('订阅与线路已更新至最新', level: XuezhangToastLevel.success);
       }
 
       if (shouldUpdateProfile && !state.hasManualSelection) {
@@ -431,20 +445,22 @@ class XuezhangController extends Notifier<XuezhangState> {
     } catch (_) {
       state = state.copyWith(isSyncing: false);
       if (!silent) {
-        showToast('同步失败，请稍后重试', level: XuezhangToastLevel.error);
+        showToast('更新订阅失败，请检查网络后重试', level: XuezhangToastLevel.error);
       }
     }
   }
 
-  /// 一键连接 / 断开（带真实状态验证与异常反馈）
+  /// 一键连接 / 断开（真实内核启动验证 + 本地代理真实外网连通性探测）
   Future<void> toggleConnection() async {
     if (state.isTogglingConnection) return;
 
-    final wasRunning = ref.read(runTimeProvider) != null;
+    final currentRunMs = ref.read(runTimeProvider);
+    final wasRunning = currentRunMs != null;
+
     if (!wasRunning) {
       final sub = state.subscribeInfo;
       if (sub != null && sub.isExpired) {
-        showToast('您的套餐已到期，请点击右上角「续费」后再连接', level: XuezhangToastLevel.error);
+        showToast('您的套餐已到期，请点击「续费」后再连接', level: XuezhangToastLevel.error);
         return;
       }
       if (sub != null && sub.isTrafficExhausted) {
@@ -452,23 +468,29 @@ class XuezhangController extends Notifier<XuezhangState> {
         return;
       }
       if (ref.read(currentProfileProvider) == null) {
-        showToast('正在为您重新拉取线路配置，请稍候...', level: XuezhangToastLevel.warning);
+        showToast('正在拉取线路配置，请稍候...', level: XuezhangToastLevel.warning);
         await syncIfNeeded(forceProfileUpdate: true, silent: true);
         if (ref.read(currentProfileProvider) == null) {
-          showToast('未获取到可用线路配置，请检查网络或重新登录', level: XuezhangToastLevel.error);
+          showToast('未获取到可用线路，请点击「更新订阅」或重新登录', level: XuezhangToastLevel.error);
           return;
         }
       }
       _ensureRuleMode();
       await _ensureAutoSelectIfUnpicked();
       unawaited(syncIfNeeded(forceNodeCheck: true, silent: true));
+    } else {
+      // 断开前记录本次已使用时长，供断开后展示
+      state = state.copyWith(
+        lastSessionDurationMs: currentRunMs,
+        isProxyVerified: false,
+      );
     }
 
     state = state.copyWith(isTogglingConnection: true, clearError: true);
     try {
       ref.read(commonActionProvider.notifier).toggleRunning();
 
-      // 真实等待内核状态变化，最长验证 6 秒
+      // 1. 真实等待内核状态切换（最长 6 秒）
       bool confirmed = false;
       for (var i = 0; i < 30; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 200));
@@ -479,22 +501,37 @@ class XuezhangController extends Notifier<XuezhangState> {
         }
       }
 
-      if (confirmed) {
-        if (!wasRunning) {
-          final tunOn = ref.read(patchClashConfigProvider).tun.enable;
-          final modeText = tunOn ? '虚拟网卡模式' : '普通模式';
-          showToast('连接成功 · 当前为$modeText', level: XuezhangToastLevel.success);
-        } else {
-          showToast('已断开代理连接，系统网络已恢复直连', level: XuezhangToastLevel.info);
-        }
-      } else {
+      if (!confirmed) {
         showToast(
           wasRunning
-              ? '断开超时，请稍后重试或检查托盘状态'
-              : '连接未在预期时间内启动，请检查网络或切换线路后重试',
+              ? '断开超时，请稍后重试'
+              : '内核启动超时，请检查网络或点击「更新订阅」后重试',
           level: XuezhangToastLevel.error,
           duration: const Duration(seconds: 4),
         );
+        return;
+      }
+
+      if (!wasRunning) {
+        // 2. 真实通过本地代理端口探测外网连通性（绝不做假连接！）
+        final mixedPort = ref.read(patchClashConfigProvider).mixedPort;
+        final reachable = await _api.probeLocalProxy(mixedPort);
+        state = state.copyWith(isProxyVerified: reachable);
+
+        if (reachable) {
+          final tunOn = ref.read(patchClashConfigProvider).tun.enable;
+          final modeText = tunOn ? '虚拟网卡模式' : '普通模式';
+          showToast('已连接且网络畅通 · $modeText', level: XuezhangToastLevel.success);
+        } else {
+          showToast(
+            '代理已启动，但当前线路暂未响应，建议点「线路选择」切换节点或「更新订阅」',
+            level: XuezhangToastLevel.warning,
+            duration: const Duration(seconds: 5),
+          );
+        }
+      } else {
+        state = state.copyWith(isProxyVerified: false);
+        showToast('已断开代理，网络已恢复直连', level: XuezhangToastLevel.info);
       }
     } catch (e) {
       showToast('操作失败：$e', level: XuezhangToastLevel.error);
@@ -532,7 +569,6 @@ class XuezhangController extends Notifier<XuezhangState> {
               .read(patchClashConfigProvider.notifier)
               .update((s) => s.copyWith.tun(enable: true));
 
-          // 等待内核/系统权限反馈（最长检查 2 秒）
           bool failedAuth = false;
           for (var i = 0; i < 10; i++) {
             await Future<void>.delayed(const Duration(milliseconds: 200));
@@ -544,7 +580,6 @@ class XuezhangController extends Notifier<XuezhangState> {
           }
 
           if (failedAuth) {
-            // 权限失败时自动回退到普通模式，防止假开启
             ref
                 .read(patchClashConfigProvider.notifier)
                 .update((s) => s.copyWith.tun(enable: false));
@@ -552,13 +587,13 @@ class XuezhangController extends Notifier<XuezhangState> {
                 .read(networkSettingProvider.notifier)
                 .update((s) => s.copyWith(systemProxy: true));
             showToast(
-              '虚拟网卡开启失败：未获取管理员权限（请在系统弹窗点“是”），已自动切回普通模式',
+              '虚拟网卡开启失败：未获得管理员权限（请在系统弹窗点“是”），已自动回退普通模式',
               level: XuezhangToastLevel.error,
               duration: const Duration(seconds: 5),
             );
           } else {
             showToast(
-              '已开启虚拟网卡模式（接管全电脑软件/游戏；如国内网站变慢可切回普通模式）',
+              '已开启虚拟网卡模式（全电脑软件/游戏走代理；若国内网页变慢可切回普通模式）',
               level: XuezhangToastLevel.warning,
               duration: const Duration(seconds: 4),
             );
@@ -571,7 +606,6 @@ class XuezhangController extends Notifier<XuezhangState> {
     }
   }
 
-  /// 查找主策略组（优先匹配学长云 / 节点选择）
   Group? resolveMainGroup(List<Group> groups) {
     if (groups.isEmpty) return null;
     final selectable = groups
@@ -589,7 +623,6 @@ class XuezhangController extends Notifier<XuezhangState> {
     return pool.first;
   }
 
-  /// 查找主策略组内的「自动选择」选项名
   String? findAutoSelectProxyName(Group group) {
     for (final keyword in XuezhangConfig.autoSelectKeywords) {
       for (final proxy in group.all) {
@@ -601,7 +634,6 @@ class XuezhangController extends Notifier<XuezhangState> {
     return null;
   }
 
-  /// 判断某个节点名是否属于「自动选择」
   bool isAutoSelectName(String name) {
     for (final keyword in XuezhangConfig.autoSelectKeywords) {
       if (name.contains(keyword)) return true;
@@ -609,7 +641,6 @@ class XuezhangController extends Notifier<XuezhangState> {
     return false;
   }
 
-  /// 获取「自动选择」底层当前实际选中的具体节点名（如：东京-优化04）
   String? resolveAutoActualNode(List<Group> groups, String autoGroupName) {
     for (final g in groups) {
       if (g.name == autoGroupName) {
@@ -622,7 +653,6 @@ class XuezhangController extends Notifier<XuezhangState> {
     return null;
   }
 
-  /// 格式化展示线路名称：若为「自动选择」则附带括号提示当前实际线路
   String formatProxyDisplayName(List<Group> groups, String proxyName) {
     if (isAutoSelectName(proxyName)) {
       final actual = resolveAutoActualNode(groups, proxyName);
@@ -633,7 +663,6 @@ class XuezhangController extends Notifier<XuezhangState> {
     return proxyName;
   }
 
-  /// 手动选择线路（选「自动选择」时恢复自动模式）
   Future<void> selectProxy(Group group, String proxyName) async {
     final autoName = findAutoSelectProxyName(group);
     final isAuto = autoName != null && proxyName == autoName;
@@ -650,9 +679,18 @@ class XuezhangController extends Notifier<XuezhangState> {
     final groups = ref.read(groupsProvider);
     final display = formatProxyDisplayName(groups, proxyName);
     showToast('已切换线路：$display', level: XuezhangToastLevel.success);
+
+    // 若已连接，顺手后台复测一次真实连通性
+    if (ref.read(runTimeProvider) != null) {
+      final mixedPort = ref.read(patchClashConfigProvider).mixedPort;
+      unawaited(
+        _api.probeLocalProxy(mixedPort).then((ok) {
+          state = state.copyWith(isProxyVerified: ok);
+        }),
+      );
+    }
   }
 
-  /// 测速（「测试线路」按钮）
   Future<void> testGroupDelay(Group group) async {
     if (state.isTestingDelay) return;
     state = state.copyWith(isTestingDelay: true);
@@ -668,7 +706,6 @@ class XuezhangController extends Notifier<XuezhangState> {
     }
   }
 
-  /// 加载续费周期上下文（智能过滤：仅返回 >= 当前周期的续费项）
   Future<XboardRenewalContext> loadRenewalContext() async {
     final session = state.session;
     final subInfo = state.subscribeInfo;
@@ -678,23 +715,29 @@ class XuezhangController extends Notifier<XuezhangState> {
     return _api.fetchRenewalContext(session, subInfo);
   }
 
-  /// 创建续费订单并在系统默认浏览器中打开支付页
-  Future<String> createAndOpenRenewalOrder({
+  /// 软件内选定周期与支付方式后，直接调用支付网关结账（返回直跳链接 / 二维码 / 余额完成）
+  Future<XboardCheckoutResult> checkoutRenewalOrder({
     required int planId,
     required String periodKey,
+    int? paymentMethodId,
   }) async {
     final session = state.session;
     if (session == null) {
       throw const XboardException('请先登录学长云账号');
     }
-    final tradeNo = await _api.createRenewalOrder(
+    final result = await _api.createAndCheckoutOrder(
       session: session,
       planId: planId,
       periodKey: periodKey,
+      paymentMethodId: paymentMethodId,
     );
-    final url = _api.buildOrderPayUrl(session, tradeNo);
-    await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
-    return tradeNo;
+    if (result.type == 1 && result.data.startsWith('http')) {
+      await launchUrl(
+        Uri.parse(result.data),
+        mode: LaunchMode.externalApplication,
+      );
+    }
+    return result;
   }
 
   Future<void> openOrderPortal() async {
