@@ -93,6 +93,27 @@ class XboardCheckoutResult {
   final String tradeNo;
 }
 
+class XboardPendingOrder {
+  const XboardPendingOrder({
+    required this.tradeNo,
+    required this.periodLabel,
+    required this.totalAmountFen,
+    this.planName = '',
+  });
+
+  final String tradeNo;
+  final String periodLabel;
+  final int totalAmountFen;
+  final String planName;
+
+  String get formattedAmount {
+    final yuan = totalAmountFen / 100.0;
+    return yuan == yuan.roundToDouble()
+        ? '¥${yuan.toInt()}'
+        : '¥${yuan.toStringAsFixed(2)}';
+  }
+}
+
 class XboardRenewalContext {
   const XboardRenewalContext({
     required this.planId,
@@ -101,6 +122,7 @@ class XboardRenewalContext {
     required this.currentPeriodLabel,
     required this.options,
     required this.paymentMethods,
+    this.pendingOrder,
   });
 
   final int planId;
@@ -109,6 +131,7 @@ class XboardRenewalContext {
   final String? currentPeriodLabel;
   final List<XboardPlanPeriodOption> options;
   final List<XboardPaymentMethod> paymentMethods;
+  final XboardPendingOrder? pendingOrder;
 }
 
 class XboardSubscribeInfo {
@@ -384,8 +407,9 @@ class XboardApiClient {
       throw const XboardException('未查询到您的当前套餐信息，请前往官网续费');
     }
 
-    // 查询历史订单，识别当前周期
+    // 查询历史订单：1) 检测是否有未付款账单(status == 0)  2) 识别当前周期(最近已支付 status == 3)
     String? detectedPeriodKey;
+    XboardPendingOrder? pendingOrder;
     try {
       final orderResp = await _dio.get<dynamic>(
         '$base/api/v1/user/order/fetch',
@@ -398,12 +422,33 @@ class XboardApiClient {
           final status = XboardSubscribeInfo._asInt(item['status']);
           final orderPlanId = XboardSubscribeInfo._asNullableInt(item['plan_id']);
           final period = (item['period'] as String?) ?? '';
+          final tradeNo = (item['trade_no'] as String?) ?? '';
+
+          if (status == 0 && pendingOrder == null && tradeNo.isNotEmpty) {
+            String pLabel = period;
+            for (final p in _periodLadder) {
+              if (p.key == period) {
+                pLabel = p.label;
+                break;
+              }
+            }
+            final planObj = item['plan'];
+            final pName = planObj is Map<String, dynamic>
+                ? ((planObj['name'] as String?) ?? subInfo.planName)
+                : subInfo.planName;
+            pendingOrder = XboardPendingOrder(
+              tradeNo: tradeNo,
+              periodLabel: pLabel.isNotEmpty ? pLabel : '续费账单',
+              totalAmountFen: XboardSubscribeInfo._asInt(item['total_amount']),
+              planName: pName,
+            );
+          }
+
           if (status == 3 &&
               period.isNotEmpty &&
               (orderPlanId == planId || detectedPeriodKey == null)) {
             if (_periodLadder.any((p) => p.key == period)) {
               detectedPeriodKey = period;
-              if (orderPlanId == planId) break;
             }
           }
         }
@@ -488,7 +533,71 @@ class XboardApiClient {
       currentPeriodLabel: currentPeriodLabel,
       options: finalOptions,
       paymentMethods: methods,
+      pendingOrder: pendingOrder,
     );
+  }
+
+  /// 取消未付款账单（与官网行为一致）
+  Future<void> cancelOrder({
+    required XboardSession session,
+    required String tradeNo,
+  }) async {
+    final base = _normalizeBase(session.baseUrl);
+    try {
+      await _dio.post<dynamic>(
+        '$base/api/v1/user/order/cancel',
+        data: <String, dynamic>{'trade_no': tradeNo},
+        options: Options(
+          headers: <String, dynamic>{'Authorization': session.authData},
+        ),
+      );
+    } on DioException catch (e) {
+      throw _mapDioError(e);
+    }
+  }
+
+  /// 对已有待付款账单直接调起支付网关结账
+  Future<XboardCheckoutResult> checkoutExistingOrder({
+    required XboardSession session,
+    required String tradeNo,
+    int? paymentMethodId,
+  }) async {
+    final base = _normalizeBase(session.baseUrl);
+    final authHeader = <String, dynamic>{'Authorization': session.authData};
+    if (paymentMethodId == null) {
+      return XboardCheckoutResult(
+        type: 1,
+        data: '$base/#/order/$tradeNo',
+        tradeNo: tradeNo,
+      );
+    }
+    try {
+      final checkoutResp = await _dio.post<dynamic>(
+        '$base/api/v1/user/order/checkout',
+        data: <String, dynamic>{
+          'trade_no': tradeNo,
+          'method': paymentMethodId,
+        },
+        options: Options(headers: authHeader),
+      );
+      final body = _asMap(checkoutResp.data);
+      final type = XboardSubscribeInfo._asInt(body['type']);
+      final rawData = body['data'];
+      if (type == -1 || rawData == true) {
+        return XboardCheckoutResult(type: -1, data: '', tradeNo: tradeNo);
+      }
+      final dataStr = rawData?.toString() ?? '';
+      if (dataStr.isNotEmpty) {
+        return XboardCheckoutResult(type: type, data: dataStr, tradeNo: tradeNo);
+      }
+      return XboardCheckoutResult(
+        type: 1,
+        data: '$base/#/order/$tradeNo',
+        tradeNo: tradeNo,
+      );
+    } on DioException catch (e) {
+      throw _mapDioError(e);
+    }
   }
 
   /// 创建订单并直接调用 checkout 获取支付网关直链或二维码（跳过 XBoard 网页登录）

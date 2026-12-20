@@ -740,6 +740,38 @@ class XuezhangController extends Notifier<XuezhangState> {
     return result;
   }
 
+  /// 对已有未付款账单直接调起支付网关
+  Future<XboardCheckoutResult> checkoutExistingOrder({
+    required String tradeNo,
+    int? paymentMethodId,
+  }) async {
+    final session = state.session;
+    if (session == null) {
+      throw const XboardException('请先登录学长云账号');
+    }
+    final result = await _api.checkoutExistingOrder(
+      session: session,
+      tradeNo: tradeNo,
+      paymentMethodId: paymentMethodId,
+    );
+    if (result.type == 1 && result.data.startsWith('http')) {
+      await launchUrl(
+        Uri.parse(result.data),
+        mode: LaunchMode.externalApplication,
+      );
+    }
+    return result;
+  }
+
+  /// 取消未付款账单
+  Future<void> cancelPendingOrder(String tradeNo) async {
+    final session = state.session;
+    if (session == null) {
+      throw const XboardException('请先登录学长云账号');
+    }
+    await _api.cancelOrder(session: session, tradeNo: tradeNo);
+  }
+
   Future<void> openOrderPortal() async {
     final session = state.session;
     if (session == null) return;

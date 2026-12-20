@@ -5,10 +5,10 @@ import 'xboard_api.dart';
 import 'xuezhang_controller.dart';
 import 'xuezhang_theme.dart';
 
-/// 智能续费弹窗：
-/// - 沿用用户当前套餐后台价格
-/// - 仅提供 >= 当前套餐周期的续费选项（年付不显示月付/季付）
-/// - 软件内直接选择支付方式（支付宝/微信/USDT 等）并一步直跳支付网关，免去重新登录官网
+/// 智能续费弹窗（与网页端续费/账单逻辑保持一致）：
+/// - 如有未付款账单：优先展示账单卡片，支持「继续支付」或「取消账单」后重新下单
+/// - 沿用用户当前套餐后台价格，仅提供 >= 当前套餐周期的续费选项（年付不显示月付/季付）
+/// - 软件内直接选择支付方式（支付宝/微信/USDT 等）一步直跳支付网关
 class XuezhangRenewalModal extends ConsumerStatefulWidget {
   const XuezhangRenewalModal({
     super.key,
@@ -25,6 +25,7 @@ class XuezhangRenewalModal extends ConsumerStatefulWidget {
 class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
   bool _loading = true;
   bool _submitting = false;
+  bool _cancelling = false;
   bool _gatewayOpened = false;
   String? _error;
   XboardRenewalContext? _context;
@@ -62,24 +63,21 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
     }
   }
 
-  Future<void> _submitCheckout() async {
-    final ctx = _context;
-    final period = _selectedPeriodKey;
-    if (ctx == null || period == null || _submitting) return;
+  Future<void> _payExistingOrder() async {
+    final pending = _context?.pendingOrder;
+    if (pending == null || _submitting) return;
     setState(() {
       _submitting = true;
       _error = null;
     });
     try {
       final res =
-          await ref.read(xuezhangProvider.notifier).checkoutRenewalOrder(
-                planId: ctx.planId,
-                periodKey: period,
+          await ref.read(xuezhangProvider.notifier).checkoutExistingOrder(
+                tradeNo: pending.tradeNo,
                 paymentMethodId: _selectedMethodId,
               );
       if (!mounted) return;
       if (res.type == -1) {
-        // 余额抵扣直接完成
         await ref
             .read(xuezhangProvider.notifier)
             .syncIfNeeded(forceProfileUpdate: true, silent: true);
@@ -98,8 +96,79 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
       if (!mounted) return;
       setState(() {
         _submitting = false;
-        _error = e.toString();
+        _error = '拉起原账单支付失败：$e（可点击下方「取消该账单」后重新下单）';
       });
+    }
+  }
+
+  Future<void> _cancelExistingOrder() async {
+    final pending = _context?.pendingOrder;
+    if (pending == null || _cancelling) return;
+    setState(() {
+      _cancelling = true;
+      _error = null;
+    });
+    try {
+      await ref
+          .read(xuezhangProvider.notifier)
+          .cancelPendingOrder(pending.tradeNo);
+      if (!mounted) return;
+      setState(() {
+        _cancelling = false;
+        _gatewayOpened = false;
+      });
+      await _load();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _cancelling = false;
+        _error = '取消账单失败：$e';
+      });
+    }
+  }
+
+  Future<void> _submitCheckout() async {
+    final ctx = _context;
+    final period = _selectedPeriodKey;
+    if (ctx == null || period == null || _submitting) return;
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
+    try {
+      final res =
+          await ref.read(xuezhangProvider.notifier).checkoutRenewalOrder(
+                planId: ctx.planId,
+                periodKey: period,
+                paymentMethodId: _selectedMethodId,
+              );
+      if (!mounted) return;
+      if (res.type == -1) {
+        await ref
+            .read(xuezhangProvider.notifier)
+            .syncIfNeeded(forceProfileUpdate: true, silent: true);
+        if (!mounted) return;
+        ref
+            .read(xuezhangProvider.notifier)
+            .showToast('续费成功！有效期已更新', level: XuezhangToastLevel.success);
+        widget.onClose();
+        return;
+      }
+      setState(() {
+        _submitting = false;
+        _gatewayOpened = true;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      final msg = e.toString();
+      setState(() {
+        _submitting = false;
+        _error = msg;
+      });
+      // 若提示存在未付款订单，自动刷新拉出未付款账单卡片供用户继续支付或取消
+      if (msg.contains('未付款') || msg.contains('取消')) {
+        await _load();
+      }
     }
   }
 
@@ -114,6 +183,8 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
 
   @override
   Widget build(BuildContext context) {
+    final pending = _context?.pendingOrder;
+
     return Stack(
       children: [
         Positioned.fill(
@@ -124,7 +195,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
         ),
         Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 440),
+            constraints: const BoxConstraints(maxWidth: 450),
             child: Padding(
               padding: const EdgeInsets.all(20),
               child: WarmGlassCard(
@@ -137,9 +208,9 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                   children: [
                     Row(
                       children: [
-                        const Text(
-                          '续费当前套餐',
-                          style: TextStyle(
+                        Text(
+                          pending != null ? '待付款账单处理' : '续费当前套餐',
+                          style: const TextStyle(
                             color: XuezhangPalette.espresso,
                             fontSize: 18,
                             fontWeight: FontWeight.w700,
@@ -179,7 +250,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 28),
                         child: Text(
-                          '正在获取您的套餐续费方案与支付通道...',
+                          '正在获取您的套餐续费方案与账单状态...',
                           textAlign: TextAlign.center,
                           style: TextStyle(
                             color: XuezhangPalette.inkMuted,
@@ -187,7 +258,88 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                           ),
                         ),
                       )
-                    else if (_context != null) ...[
+                    else if (_context != null && pending != null) ...[
+                      // 存在未付款账单：支持直接继续支付或一键取消重下
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: XuezhangPalette.goldSoftBg,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: XuezhangPalette.gold.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                const Text(
+                                  '您有一笔未付款账单',
+                                  style: TextStyle(
+                                    color: Color(0xFF9A5B13),
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const Spacer(),
+                                Text(
+                                  pending.formattedAmount,
+                                  style: const TextStyle(
+                                    color: XuezhangPalette.coral3,
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              '${pending.planName} · ${pending.periodLabel}',
+                              style: const TextStyle(
+                                color: XuezhangPalette.espresso,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '订单号：${pending.tradeNo}',
+                              style: const TextStyle(
+                                color: XuezhangPalette.inkMuted,
+                                fontSize: 11,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_context!.paymentMethods.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        const Text(
+                          '选择支付方式继续付款：',
+                          style: TextStyle(
+                            color: XuezhangPalette.inkSoft,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final method in _context!.paymentMethods)
+                              _PaymentMethodChip(
+                                method: method,
+                                selected: _selectedMethodId == method.id,
+                                onTap: () => setState(
+                                  () => _selectedMethodId = method.id,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ] else if (_context != null) ...[
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 14,
@@ -290,6 +442,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                           style: const TextStyle(
                             color: XuezhangPalette.coral3,
                             fontSize: 12,
+                            height: 1.4,
                           ),
                         ),
                       ),
@@ -315,7 +468,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                         ),
                       ),
                     ],
-                    const SizedBox(height: 20),
+                    const SizedBox(height: 18),
                     if (_gatewayOpened)
                       MouseRegion(
                         cursor: SystemMouseCursors.click,
@@ -338,6 +491,74 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                             ),
                           ),
                         ),
+                      )
+                    else if (_context != null && pending != null)
+                      Row(
+                        children: [
+                          Expanded(
+                            child: MouseRegion(
+                              cursor: _cancelling
+                                  ? SystemMouseCursors.wait
+                                  : SystemMouseCursors.click,
+                              child: GestureDetector(
+                                onTap:
+                                    _cancelling ? null : _cancelExistingOrder,
+                                child: Container(
+                                  height: 44,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xF5FFFFFF),
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: XuezhangPalette.warmOutline,
+                                    ),
+                                  ),
+                                  child: Text(
+                                    _cancelling ? '取消中...' : '取消该账单',
+                                    style: const TextStyle(
+                                      color: XuezhangPalette.inkSoft,
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            flex: 2,
+                            child: MouseRegion(
+                              cursor: _submitting
+                                  ? SystemMouseCursors.wait
+                                  : SystemMouseCursors.click,
+                              child: GestureDetector(
+                                onTap: _submitting ? null : _payExistingOrder,
+                                child: Container(
+                                  height: 44,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    gradient: const LinearGradient(
+                                      colors: <Color>[
+                                        XuezhangPalette.coral1,
+                                        XuezhangPalette.coral2,
+                                      ],
+                                    ),
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                  child: Text(
+                                    _submitting ? '正在拉起支付...' : '继续支付该账单',
+                                    style: const TextStyle(
+                                      color: Color(0xFFFFFFFF),
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       )
                     else if (_context != null)
                       MouseRegion(
