@@ -45,6 +45,44 @@ class XboardSession {
   }
 }
 
+/// 单个续费周期选项（价格单位：分，沿用 XBoard 当前套餐配置）
+class XboardPlanPeriodOption {
+  const XboardPlanPeriodOption({
+    required this.periodKey,
+    required this.label,
+    required this.priceFen,
+    required this.rank,
+  });
+
+  final String periodKey;
+  final String label;
+  final int priceFen;
+  final int rank;
+
+  String get formattedPrice {
+    final yuan = priceFen / 100.0;
+    return yuan == yuan.roundToDouble()
+        ? '¥${yuan.toInt()}'
+        : '¥${yuan.toStringAsFixed(2)}';
+  }
+}
+
+class XboardRenewalContext {
+  const XboardRenewalContext({
+    required this.planId,
+    required this.planName,
+    required this.currentPeriodKey,
+    required this.currentPeriodLabel,
+    required this.options,
+  });
+
+  final int planId;
+  final String planName;
+  final String? currentPeriodKey;
+  final String? currentPeriodLabel;
+  final List<XboardPlanPeriodOption> options;
+}
+
 class XboardSubscribeInfo {
   const XboardSubscribeInfo({
     required this.subscribeUrl,
@@ -53,11 +91,13 @@ class XboardSubscribeInfo {
     required this.downloadBytes,
     required this.transferEnableBytes,
     required this.expiredAt,
+    this.planId,
     this.resetDay,
   });
 
   final String subscribeUrl;
   final String planName;
+  final int? planId;
   final int uploadBytes;
   final int downloadBytes;
   final int transferEnableBytes;
@@ -97,6 +137,7 @@ class XboardSubscribeInfo {
   Map<String, dynamic> toJson() => <String, dynamic>{
         'subscribeUrl': subscribeUrl,
         'planName': planName,
+        'planId': planId,
         'uploadBytes': uploadBytes,
         'downloadBytes': downloadBytes,
         'transferEnableBytes': transferEnableBytes,
@@ -108,6 +149,7 @@ class XboardSubscribeInfo {
     return XboardSubscribeInfo(
       subscribeUrl: (json['subscribeUrl'] as String?) ?? '',
       planName: (json['planName'] as String?) ?? '',
+      planId: _asNullableInt(json['planId']),
       uploadBytes: _asInt(json['uploadBytes']),
       downloadBytes: _asInt(json['downloadBytes']),
       transferEnableBytes: _asInt(json['transferEnableBytes']),
@@ -119,12 +161,15 @@ class XboardSubscribeInfo {
   factory XboardSubscribeInfo.fromApiData(Map<String, dynamic> data) {
     final plan = data['plan'];
     String planName = '';
+    int? planId = _asNullableInt(data['plan_id']);
     if (plan is Map<String, dynamic>) {
       planName = (plan['name'] as String?) ?? '';
+      planId ??= _asNullableInt(plan['id']);
     }
     return XboardSubscribeInfo(
       subscribeUrl: (data['subscribe_url'] as String?) ?? '',
       planName: planName,
+      planId: planId,
       uploadBytes: _asInt(data['u']),
       downloadBytes: _asInt(data['d']),
       transferEnableBytes: _asInt(data['transfer_enable']),
@@ -164,6 +209,16 @@ class XboardApiClient {
         );
 
   final Dio _dio;
+
+  static const List<({String key, String label, int rank})> _periodLadder =
+      <({String key, String label, int rank})>[
+    (key: 'month_price', label: '月付', rank: 1),
+    (key: 'quarter_price', label: '季付', rank: 2),
+    (key: 'half_year_price', label: '半年付', rank: 3),
+    (key: 'year_price', label: '年付', rank: 4),
+    (key: 'two_year_price', label: '两年付', rank: 5),
+    (key: 'three_year_price', label: '三年付', rank: 6),
+  ];
 
   List<String> _candidateUrls(String? preferred) {
     final list = <String>[];
@@ -216,7 +271,6 @@ class XboardApiClient {
         );
       } on DioException catch (e) {
         lastError = _mapDioError(e, isLogin: true);
-        // 业务错误（如密码错误 400/422）直接抛出，不继续轮询备用域名
         if (e.response != null &&
             (e.response!.statusCode ?? 0) >= 400 &&
             (e.response!.statusCode ?? 0) < 500) {
@@ -262,6 +316,178 @@ class XboardApiClient {
       }
     }
     throw lastError ?? const XboardException('无法获取订阅信息，请检查网络');
+  }
+
+  /// 获取当前套餐的智能续费选项：
+  /// 识别用户当前周期（优先取最近一笔已支付订单），只展示 >= 当前周期的续费项，
+  /// 例如年付用户只显示年付（及更长周期），不显示月付/季付，沿用当前套餐后台价格。
+  Future<XboardRenewalContext> fetchRenewalContext(
+    XboardSession session,
+    XboardSubscribeInfo subInfo,
+  ) async {
+    final base = _normalizeBase(session.baseUrl);
+    final authHeader = <String, dynamic>{'Authorization': session.authData};
+
+    // 1. 拉取当前套餐详情（优先按 planId 查询，否则从 getSubscribe 中取 plan）
+    Map<String, dynamic> planMap = const <String, dynamic>{};
+    int? planId = subInfo.planId;
+    if (planId != null && planId > 0) {
+      try {
+        final resp = await _dio.get<dynamic>(
+          '$base/api/v1/user/plan/fetch',
+          queryParameters: <String, dynamic>{'id': planId},
+          options: Options(headers: authHeader),
+        );
+        final body = _asMap(resp.data);
+        planMap = _asMap(body['data']);
+      } catch (_) {}
+    }
+
+    if (planMap.isEmpty) {
+      final resp = await _dio.get<dynamic>(
+        '$base/api/v1/user/getSubscribe',
+        options: Options(headers: authHeader),
+      );
+      final data = _asMap(_asMap(resp.data)['data']);
+      planMap = _asMap(data['plan']);
+      planId ??= XboardSubscribeInfo._asNullableInt(data['plan_id']) ??
+          XboardSubscribeInfo._asNullableInt(planMap['id']);
+    }
+
+    if (planId == null || planId <= 0 || planMap.isEmpty) {
+      throw const XboardException('未查询到您的当前套餐信息，请前往官网续费');
+    }
+
+    // 2. 查询历史订单，识别当前用户最近一次已支付的周期
+    String? detectedPeriodKey;
+    try {
+      final orderResp = await _dio.get<dynamic>(
+        '$base/api/v1/user/order/fetch',
+        options: Options(headers: authHeader),
+      );
+      final orderData = _asMap(orderResp.data)['data'];
+      if (orderData is List) {
+        for (final item in orderData) {
+          if (item is! Map<String, dynamic>) continue;
+          final status = XboardSubscribeInfo._asInt(item['status']);
+          final orderPlanId = XboardSubscribeInfo._asNullableInt(item['plan_id']);
+          final period = (item['period'] as String?) ?? '';
+          // status == 3 表示已完成支付；优先匹配同套餐最近一笔已支付订单
+          if (status == 3 &&
+              period.isNotEmpty &&
+              (orderPlanId == planId || detectedPeriodKey == null)) {
+            if (_periodLadder.any((p) => p.key == period)) {
+              detectedPeriodKey = period;
+              if (orderPlanId == planId) break;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    // 3. 若无订单记录（例如管理员后台手动开通），按剩余天数推断当前周期下限
+    if (detectedPeriodKey == null && subInfo.expireDate != null) {
+      final remainDays = subInfo.expireDate!.difference(DateTime.now()).inDays;
+      if (remainDays > 180) {
+        detectedPeriodKey = 'year_price';
+      } else if (remainDays > 95) {
+        detectedPeriodKey = 'half_year_price';
+      } else if (remainDays > 40) {
+        detectedPeriodKey = 'quarter_price';
+      } else {
+        detectedPeriodKey = 'month_price';
+      }
+    }
+
+    int minRank = 1;
+    String? currentPeriodLabel;
+    if (detectedPeriodKey != null) {
+      for (final p in _periodLadder) {
+        if (p.key == detectedPeriodKey) {
+          minRank = p.rank;
+          currentPeriodLabel = p.label;
+          break;
+        }
+      }
+    }
+
+    // 4. 按 >= minRank 过滤当前套餐可用周期与价格
+    final allOptions = <XboardPlanPeriodOption>[];
+    for (final p in _periodLadder) {
+      final priceFen = XboardSubscribeInfo._asInt(planMap[p.key]);
+      if (priceFen > 0) {
+        allOptions.add(
+          XboardPlanPeriodOption(
+            periodKey: p.key,
+            label: p.label,
+            priceFen: priceFen,
+            rank: p.rank,
+          ),
+        );
+      }
+    }
+
+    final filtered =
+        allOptions.where((opt) => opt.rank >= minRank).toList(growable: false);
+    final finalOptions = filtered.isNotEmpty ? filtered : allOptions;
+
+    if (finalOptions.isEmpty) {
+      throw const XboardException('当前套餐暂不支持自助续费，请联系客服处理');
+    }
+
+    return XboardRenewalContext(
+      planId: planId,
+      planName: (planMap['name'] as String?) ?? subInfo.planName,
+      currentPeriodKey: detectedPeriodKey,
+      currentPeriodLabel: currentPeriodLabel,
+      options: finalOptions,
+    );
+  }
+
+  /// 创建续费订单，返回订单号 trade_no（并可直接拼出官网支付链接）
+  Future<String> createRenewalOrder({
+    required XboardSession session,
+    required int planId,
+    required String periodKey,
+  }) async {
+    final base = _normalizeBase(session.baseUrl);
+    try {
+      final response = await _dio.post<dynamic>(
+        '$base/api/v1/user/order/save',
+        data: <String, dynamic>{
+          'plan_id': planId,
+          'period': periodKey,
+        },
+        options: Options(
+          headers: <String, dynamic>{
+            'Authorization': session.authData,
+          },
+        ),
+      );
+      final body = _asMap(response.data);
+      final data = body['data'];
+      if (data is String && data.isNotEmpty) {
+        return data;
+      }
+      final msg = (body['message'] as String?) ?? '创建续费订单失败，请前往官网完成续费';
+      throw XboardException(msg);
+    } on DioException catch (e) {
+      throw _mapDioError(e);
+    } on XboardException {
+      rethrow;
+    } catch (_) {
+      throw const XboardException('创建续费订单失败，请稍后重试');
+    }
+  }
+
+  String buildOrderPayUrl(XboardSession session, String tradeNo) {
+    final base = _normalizeBase(session.baseUrl);
+    return '$base/#/order/$tradeNo';
+  }
+
+  String buildPortalUrl(XboardSession session) {
+    final base = _normalizeBase(session.baseUrl);
+    return '$base/#/order';
   }
 
   /// 计算远程订阅内容的 SHA-256 指纹，用于判断后台节点是否发生变化

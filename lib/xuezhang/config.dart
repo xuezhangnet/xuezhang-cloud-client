@@ -6,8 +6,8 @@ class XuezhangConfig {
   /// 品牌主名称
   static const String brandName = '学长云';
 
-  /// 品牌副标题（页面小字展示）
-  static const String brandSubtitle = '学长云 · FlClash 定制版';
+  /// 品牌副标题（页面底部小字展示）
+  static const String brandSubtitle = 'FlClash - 学长云定制版';
 
   /// XBoard 登录与订阅接口域名列表（按顺序自动兜底切换）
   /// 主域名已做国内备案，后期可随时追加备用域名

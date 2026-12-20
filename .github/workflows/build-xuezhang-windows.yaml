@@ -11,6 +11,9 @@ on:
       - 'windows/packaging/**'
       - '.github/workflows/build-xuezhang-windows.yaml'
 
+permissions:
+  contents: write
+
 concurrency:
   group: xuezhang-windows-${{ github.ref }}
   cancel-in-progress: true
@@ -48,6 +51,7 @@ jobs:
           workspaces: |
             services/helper
             plugins/rust_api/rust
+            concord
           cache-directories: .dart_tool/hooks_runner
 
       - name: Setup Flutter
@@ -81,6 +85,23 @@ jobs:
 
       - name: Package Windows Setup (.exe) & Portable (.zip)
         run: dart tool/package.dart windows --env stable -v
+
+      - name: Publish Direct Download Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = Get-ChildItem ./dist -Filter "*setup.exe" | Select-Object -First 1
+          $portable = Get-ChildItem ./dist -Filter "*portable.zip" | Select-Object -First 1
+          $releaseDir = "./release-assets"
+          New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
+          if ($setup) { Copy-Item $setup.FullName "$releaseDir/XuezhangCloud-Windows-Setup.exe" }
+          if ($portable) { Copy-Item $portable.FullName "$releaseDir/XuezhangCloud-Windows-Portable.zip" }
+          $tag = "xuezhang-latest"
+          gh release delete $tag --yes 2>$null
+          git tag -f $tag
+          git push -f origin $tag
+          gh release create $tag "$releaseDir/*" --title "学长云 Windows 客户端（最新构建）" --notes "自动构建版本（Commit: ${{ github.sha }}）"
 
       - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
