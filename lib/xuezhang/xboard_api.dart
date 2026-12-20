@@ -537,6 +537,41 @@ class XboardApiClient {
     );
   }
 
+  /// 查询订单支付状态（用于支付网关扫码付款后的自动轮询回调检测）：
+  /// XBoard 状态码：0=待支付, 1=开通中(已付款), 2=已取消, 3=已完成, 4=已折抵
+  Future<int?> checkOrderStatus({
+    required XboardSession session,
+    required String tradeNo,
+  }) async {
+    final base = _normalizeBase(session.baseUrl);
+    final authHeader = <String, dynamic>{'Authorization': session.authData};
+    try {
+      final resp = await _dio.get<dynamic>(
+        '$base/api/v1/user/order/check',
+        queryParameters: <String, dynamic>{'trade_no': tradeNo},
+        options: Options(headers: authHeader),
+      );
+      final body = _asMap(resp.data);
+      final data = body['data'];
+      if (data is int) return data;
+      if (data is num) return data.toInt();
+      if (data is String) return int.tryParse(data);
+    } catch (_) {}
+    // 兜底查询 order/detail
+    try {
+      final resp = await _dio.get<dynamic>(
+        '$base/api/v1/user/order/detail',
+        queryParameters: <String, dynamic>{'trade_no': tradeNo},
+        options: Options(headers: authHeader),
+      );
+      final data = _asMap(_asMap(resp.data)['data']);
+      if (data.isNotEmpty) {
+        return XboardSubscribeInfo._asNullableInt(data['status']);
+      }
+    } catch (_) {}
+    return null;
+  }
+
   /// 取消未付款账单（与官网行为一致）
   Future<void> cancelOrder({
     required XboardSession session,

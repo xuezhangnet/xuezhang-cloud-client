@@ -217,19 +217,47 @@ class _WarmInfoBadgeState extends State<WarmInfoBadge> {
     final overlay = Overlay.maybeOf(context);
     if (overlay == null) return;
 
+    // 自动检测图标在窗口中的位置，智能决定向上/向下以及左右偏移，绝不跑出窗口外
+    final renderBox = context.findRenderObject() as RenderBox?;
+    final screenSize = MediaQuery.sizeOf(context);
+    bool showBelow = false;
+    double horizontalShift = 0;
+
+    if (renderBox != null) {
+      final pos = renderBox.localToGlobal(Offset.zero);
+      // 图标位于窗口上半部分（尤其是顶部 220px 内）时向下弹出
+      if (pos.dy < 220) {
+        showBelow = true;
+      }
+      // 防止右侧或左侧超出窗口边缘
+      final intendedLeft =
+          widget.alignRight ? (pos.dx + 18 - widget.tooltipWidth) : pos.dx;
+      final rightOverflow =
+          (intendedLeft + widget.tooltipWidth) - (screenSize.width - 14);
+      if (rightOverflow > 0) {
+        horizontalShift = -rightOverflow;
+      } else if (intendedLeft < 14) {
+        horizontalShift = 14 - intendedLeft;
+      }
+    }
+
     _entry = OverlayEntry(
       builder: (_) => Positioned(
         width: widget.tooltipWidth,
         child: CompositedTransformFollower(
           link: _layerLink,
           showWhenUnlinked: false,
-          targetAnchor: widget.alignRight
-              ? Alignment.topRight
-              : Alignment.topLeft,
-          followerAnchor: widget.alignRight
-              ? Alignment.bottomRight
-              : Alignment.bottomLeft,
-          offset: const Offset(0, -10),
+          targetAnchor: showBelow
+              ? (widget.alignRight
+                  ? Alignment.bottomRight
+                  : Alignment.bottomLeft)
+              : (widget.alignRight ? Alignment.topRight : Alignment.topLeft),
+          followerAnchor: showBelow
+              ? (widget.alignRight ? Alignment.topRight : Alignment.topLeft)
+              : (widget.alignRight
+                  ? Alignment.bottomRight
+                  : Alignment.bottomLeft),
+          offset: Offset(horizontalShift, showBelow ? 10 : -10),
           child: IgnorePointer(
             child: DefaultTextStyle(
               style: XuezhangPalette.baseTextStyle,

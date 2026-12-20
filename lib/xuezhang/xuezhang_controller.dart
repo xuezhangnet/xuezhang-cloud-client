@@ -763,6 +763,13 @@ class XuezhangController extends Notifier<XuezhangState> {
     return result;
   }
 
+  /// 查询指定订单当前支付状态（0=待付款, 1=已付款开通中, 3=已完成, 2=已取消）
+  Future<int?> checkOrderStatus(String tradeNo) async {
+    final session = state.session;
+    if (session == null) return null;
+    return _api.checkOrderStatus(session: session, tradeNo: tradeNo);
+  }
+
   /// 取消未付款账单
   Future<void> cancelPendingOrder(String tradeNo) async {
     final session = state.session;
