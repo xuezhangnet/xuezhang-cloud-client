@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
@@ -257,7 +256,7 @@ class XuezhangController extends Notifier<XuezhangState> {
     // 退出前如果正在运行则先断开，确保清理系统代理
     final isRunning = ref.read(runTimeProvider) != null;
     if (isRunning) {
-      await ref.read(commonActionProvider.notifier).toggleRunning();
+      ref.read(commonActionProvider.notifier).toggleRunning();
     }
 
     final prefs = await SharedPreferences.getInstance();
@@ -392,7 +391,7 @@ class XuezhangController extends Notifier<XuezhangState> {
     }
 
     state = state.copyWith(clearError: true);
-    await ref.read(commonActionProvider.notifier).toggleRunning();
+    ref.read(commonActionProvider.notifier).toggleRunning();
   }
 
   /// 切换「普通模式」/「虚拟网卡模式」
@@ -417,7 +416,7 @@ class XuezhangController extends Notifier<XuezhangState> {
   Group? resolveMainGroup(List<Group> groups) {
     if (groups.isEmpty) return null;
     final selectable = groups
-        .where((g) => g.type == GroupType.Selector && !g.hidden)
+        .where((g) => g.type == GroupType.Selector && g.hidden != true)
         .toList();
     final pool = selectable.isNotEmpty ? selectable : groups;
 

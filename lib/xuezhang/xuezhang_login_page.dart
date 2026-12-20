@@ -1,4 +1,5 @@
 import 'package:fl_clash/ui/ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -127,13 +128,9 @@ class _XuezhangLoginPageState extends ConsumerState<XuezhangLoginPage> {
                         color: colors.onSurface,
                         fontSize: 15,
                       ),
-                      decoration: InputDecoration.collapsed(
-                        border: const NoInputBorder(),
+                      decoration: const InputDecoration.collapsed(
+                        border: NoInputBorder(),
                         hintText: '请输入注册邮箱',
-                        hintStyle: TextStyle(
-                          color: colors.onSurfaceVariant.withValues(alpha: 0.6),
-                          fontSize: 14,
-                        ),
                       ),
                     ),
                   ),
@@ -165,13 +162,9 @@ class _XuezhangLoginPageState extends ConsumerState<XuezhangLoginPage> {
                         color: colors.onSurface,
                         fontSize: 15,
                       ),
-                      decoration: InputDecoration.collapsed(
-                        border: const NoInputBorder(),
+                      decoration: const InputDecoration.collapsed(
+                        border: NoInputBorder(),
                         hintText: '请输入密码',
-                        hintStyle: TextStyle(
-                          color: colors.onSurfaceVariant.withValues(alpha: 0.6),
-                          fontSize: 14,
-                        ),
                       ),
                     ),
                   ),
@@ -276,7 +269,7 @@ class _FieldBox extends StatelessWidget {
                 fontWeight: FontWeight.w500,
               ),
             ),
-            if (trailing != null) trailing!,
+            ?trailing,
           ],
         ),
         const SizedBox(height: 8),
