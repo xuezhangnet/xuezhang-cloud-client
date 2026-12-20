@@ -644,7 +644,7 @@ class XboardApiClient {
       }
       final dataStr = rawData?.toString() ?? '';
       if (dataStr.isNotEmpty) {
-        return _resolveCheckoutResult(
+        return await _resolveCheckoutResult(
           type: type,
           dataStr: dataStr,
           tradeNo: tradeNo,
@@ -721,7 +721,7 @@ class XboardApiClient {
       }
       final dataStr = rawData?.toString() ?? '';
       if (dataStr.isNotEmpty) {
-        return _resolveCheckoutResult(
+        return await _resolveCheckoutResult(
           type: type,
           dataStr: dataStr,
           tradeNo: tradeNo,
