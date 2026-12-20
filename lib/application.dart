@@ -19,6 +19,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:rust_api/rust_api.dart' show NetworkState;
 
 import 'pages/pages.dart';
+import 'xuezhang/xuezhang_shell.dart';
 
 Widget buildManagerStack({
   required bool isDesktop,
@@ -204,7 +205,7 @@ class ApplicationState extends ConsumerState<Application> {
                 child: prismApp,
               );
       },
-      child: const HomePage(),
+      child: const XuezhangShell(expertChild: HomePage()),
     );
   }
 
