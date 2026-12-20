@@ -52,38 +52,28 @@ class _XuezhangLoginPageState extends ConsumerState<XuezhangLoginPage> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // 暖阳珊瑚品牌徽章
+                  // 品牌微信头像 Logo
                   Center(
                     child: Container(
-                      width: 66,
-                      height: 66,
+                      width: 68,
+                      height: 68,
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(20),
-                        gradient: const LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: <Color>[
-                            XuezhangPalette.coral1,
-                            XuezhangPalette.coral2,
-                          ],
-                        ),
-                        boxShadow: <BoxShadow>[
+                        borderRadius: BorderRadius.circular(18),
+                        boxShadow: const <BoxShadow>[
                           BoxShadow(
-                            color: XuezhangPalette.coral1.withValues(
-                              alpha: 0.35,
-                            ),
-                            blurRadius: 20,
-                            offset: const Offset(0, 8),
+                            color: Color(0x2E1A1311),
+                            blurRadius: 18,
+                            offset: Offset(0, 8),
                           ),
                         ],
                       ),
-                      alignment: Alignment.center,
-                      child: const Text(
-                        '学',
-                        style: TextStyle(
-                          color: Color(0xFFFFFFFF),
-                          fontSize: 30,
-                          fontWeight: FontWeight.w700,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(18),
+                        child: Image.asset(
+                          XuezhangConfig.brandLogoAsset,
+                          width: 68,
+                          height: 68,
+                          fit: BoxFit.cover,
                         ),
                       ),
                     ),

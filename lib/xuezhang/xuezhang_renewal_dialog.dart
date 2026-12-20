@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'config.dart';
 import 'xboard_api.dart';
 import 'xuezhang_controller.dart';
+import 'xuezhang_qr_view.dart';
 import 'xuezhang_theme.dart';
 
 /// 智能续费弹窗（与网页端续费/账单逻辑保持一致 + 支付成功自动轮询回调）：
@@ -31,6 +33,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
   bool _gatewayOpened = false;
   bool _paidSuccess = false;
   String? _activeTradeNo;
+  XboardCheckoutResult? _checkoutResult;
   String? _error;
   XboardRenewalContext? _context;
   String? _selectedPeriodKey;
@@ -80,6 +83,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
         setState(() {
           _paidSuccess = true;
           _gatewayOpened = false;
+          _checkoutResult = null;
           _error = null;
         });
         ref.read(xuezhangProvider.notifier).showToast(
@@ -93,6 +97,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
         if (!mounted) return;
         setState(() {
           _gatewayOpened = false;
+          _checkoutResult = null;
           _error = '该笔订单已取消或超时，请重新下单';
         });
         await _load();
@@ -143,11 +148,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
         await _handleInstantPaid();
         return;
       }
-      setState(() {
-        _submitting = false;
-        _gatewayOpened = true;
-      });
-      _startOrderPolling(res.tradeNo);
+      await _applyCheckoutResult(res);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -173,6 +174,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
       setState(() {
         _cancelling = false;
         _gatewayOpened = false;
+        _checkoutResult = null;
       });
       await _load();
     } catch (e) {
@@ -204,11 +206,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
         await _handleInstantPaid();
         return;
       }
-      setState(() {
-        _submitting = false;
-        _gatewayOpened = true;
-      });
-      _startOrderPolling(res.tradeNo);
+      await _applyCheckoutResult(res);
     } catch (e) {
       if (!mounted) return;
       final msg = e.toString();
@@ -222,6 +220,63 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
     }
   }
 
+  /// 处理结账返回结果：优先在软件内展示二维码；若网关异常则给出提示；仅当无法提取二维码时兜底跳转浏览器
+  Future<void> _applyCheckoutResult(XboardCheckoutResult res) async {
+    if (!mounted) return;
+    if (res.hasInAppQr) {
+      setState(() {
+        _submitting = false;
+        _checkoutResult = res;
+        _gatewayOpened = true;
+        _error = null;
+      });
+      _startOrderPolling(res.tradeNo);
+      return;
+    }
+
+    if (res.gatewayNotice != null && res.gatewayNotice!.isNotEmpty) {
+      setState(() {
+        _submitting = false;
+        _checkoutResult = res;
+        _gatewayOpened = false;
+        _error = res.gatewayNotice;
+      });
+      return;
+    }
+
+    // 兜底：未能直接提取二维码时打开外部浏览器收银台，并保持软件内 3 秒轮询回调
+    final url = res.gatewayUrl ?? (res.data.startsWith('http') ? res.data : '');
+    if (url.isNotEmpty) {
+      await ref.read(xuezhangProvider.notifier).openExternalUrl(url);
+    }
+    if (!mounted) return;
+    setState(() {
+      _submitting = false;
+      _checkoutResult = res;
+      _gatewayOpened = true;
+      _error = null;
+    });
+    _startOrderPolling(res.tradeNo);
+  }
+
+  String _selectedMethodLabel() {
+    final methods = _context?.paymentMethods ?? const <XboardPaymentMethod>[];
+    for (final m in methods) {
+      if (m.id == _selectedMethodId) return m.name;
+    }
+    return '扫码';
+  }
+
+  String _activeAmountLabel() {
+    final pending = _context?.pendingOrder;
+    if (pending != null) return pending.formattedAmount;
+    final options = _context?.options ?? const <XboardPlanPeriodOption>[];
+    for (final opt in options) {
+      if (opt.periodKey == _selectedPeriodKey) return opt.formattedPrice;
+    }
+    return '';
+  }
+
   Future<void> _handleInstantPaid() async {
     _stopPolling();
     await ref
@@ -232,6 +287,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
       _submitting = false;
       _paidSuccess = true;
       _gatewayOpened = false;
+      _checkoutResult = null;
     });
     ref
         .read(xuezhangProvider.notifier)
@@ -270,29 +326,34 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
         ),
         Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 450),
+            constraints: const BoxConstraints(maxWidth: 450, maxHeight: 680),
             child: Padding(
               padding: const EdgeInsets.all(20),
               child: WarmGlassCard(
                 strong: true,
                 borderRadius: 24,
                 padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Row(
-                      children: [
-                        Text(
-                          _paidSuccess
-                              ? '续费成功'
-                              : (pending != null ? '待付款账单处理' : '续费当前套餐'),
-                          style: const TextStyle(
-                            color: XuezhangPalette.espresso,
-                            fontSize: 18,
-                            fontWeight: FontWeight.w700,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Text(
+                            _paidSuccess
+                                ? '续费成功'
+                                : (_checkoutResult?.hasInAppQr == true
+                                    ? '扫码完成支付'
+                                    : (pending != null
+                                        ? '待付款账单处理'
+                                        : '续费当前套餐')),
+                            style: const TextStyle(
+                              color: XuezhangPalette.espresso,
+                              fontSize: 18,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
-                        ),
                         const Spacer(),
                         MouseRegion(
                           cursor: SystemMouseCursors.click,
@@ -382,6 +443,125 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                           ),
                         ),
                       ),
+                    ] else if (_checkoutResult?.hasInAppQr == true) ...[
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 18,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xF5FFFFFF),
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: XuezhangPalette.warmOutline,
+                          ),
+                        ),
+                        child: Column(
+                          children: [
+                            if (_activeAmountLabel().isNotEmpty) ...[
+                              Text(
+                                _activeAmountLabel(),
+                                style: const TextStyle(
+                                  color: XuezhangPalette.coral3,
+                                  fontSize: 26,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                            ],
+                            Text(
+                              '请使用${_selectedMethodLabel()}扫一扫下方二维码完成支付',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: XuezhangPalette.espresso,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            XuezhangQrView(
+                              data: _checkoutResult!.qrContent,
+                              imageBytes: _checkoutResult!.qrImageBytes,
+                              size: 192,
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              '订单号：${_checkoutResult!.tradeNo}',
+                              style: const TextStyle(
+                                color: XuezhangPalette.inkMuted,
+                                fontSize: 11,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: XuezhangPalette.tealSoftBg,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Text(
+                                '正在每 3 秒自动检测付款状态，支付完成后将直接在软件内回调并刷新有效期。',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: XuezhangPalette.tealDeep,
+                                  fontSize: 11.5,
+                                  height: 1.45,
+                                ),
+                              ),
+                            ),
+                            if (_checkoutResult!.gatewayUrl != null &&
+                                _checkoutResult!.gatewayUrl!.isNotEmpty) ...[
+                              const SizedBox(height: 10),
+                              MouseRegion(
+                                cursor: SystemMouseCursors.click,
+                                child: GestureDetector(
+                                  onTap: () => ref
+                                      .read(xuezhangProvider.notifier)
+                                      .openExternalUrl(
+                                        _checkoutResult!.gatewayUrl!,
+                                      ),
+                                  child: const Text(
+                                    '二维码无法扫描？点此在浏览器中打开',
+                                    style: TextStyle(
+                                      color: XuezhangPalette.coral2,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: _manualRefreshPaid,
+                          child: Container(
+                            height: 44,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: XuezhangPalette.teal,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Text(
+                              '自动检测中…（我已付款，立即检查）',
+                              style: TextStyle(
+                                color: Color(0xFFFFFFFF),
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      const _PaymentSupportFooter(),
                     ] else if (_loading)
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 28),
@@ -539,7 +719,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                         if (_context!.paymentMethods.isNotEmpty) ...[
                           const SizedBox(height: 16),
                           const Text(
-                            '2. 选择支付方式（直跳支付网关，付款后自动到账提示）：',
+                            '2. 选择支付方式（软件内直接扫码，付款后自动回调到账）：',
                             style: TextStyle(
                               color: XuezhangPalette.inkSoft,
                               fontSize: 12,
@@ -584,6 +764,33 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                             ),
                           ),
                         ),
+                        if (_checkoutResult?.gatewayUrl != null &&
+                            _checkoutResult!.gatewayUrl!.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: GestureDetector(
+                                onTap: () {
+                                  final url = _checkoutResult!.gatewayUrl!;
+                                  ref
+                                      .read(xuezhangProvider.notifier)
+                                      .openExternalUrl(url);
+                                  _startOrderPolling(_checkoutResult!.tradeNo);
+                                },
+                                child: const Text(
+                                  '在浏览器中打开支付网关 >',
+                                  style: TextStyle(
+                                    color: XuezhangPalette.coral2,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                       if (_gatewayOpened) ...[
                         const SizedBox(height: 14),
@@ -718,7 +925,7 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                                 borderRadius: BorderRadius.circular(12),
                               ),
                               child: Text(
-                                _submitting ? '正在拉起支付网关...' : '立即前往支付网关付款',
+                                _submitting ? '正在获取支付二维码...' : '立即获取二维码付款',
                                 style: const TextStyle(
                                   color: Color(0xFFFFFFFF),
                                   fontSize: 14,
@@ -753,14 +960,44 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
                             ),
                           ),
                         ),
+                      const SizedBox(height: 12),
+                      const _PaymentSupportFooter(),
                     ],
                   ],
+                ),
                 ),
               ),
             ),
           ),
         ),
       ],
+    );
+  }
+}
+
+class _PaymentSupportFooter extends StatelessWidget {
+  const _PaymentSupportFooter();
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: XuezhangPalette.goldSoftBg.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: XuezhangPalette.gold.withValues(alpha: 0.35),
+        ),
+      ),
+      child: const Text(
+        XuezhangConfig.paymentSupportNotice,
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          color: Color(0xFF9A5B13),
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
     );
   }
 }

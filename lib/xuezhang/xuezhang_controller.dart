@@ -139,9 +139,11 @@ class XuezhangController extends Notifier<XuezhangState> {
   static const _kSubHashKey = 'xuezhang_sub_hash_v1';
   static const _kLastSyncKey = 'xuezhang_last_sync_v1';
   static const _kManualSelectionKey = 'xuezhang_manual_selection_v1';
+  static const _kDefaultNormalAppliedKey = 'xuezhang_default_normal_v1';
 
   final XboardApiClient _api = XboardApiClient();
   Timer? _periodicSyncTimer;
+  Timer? _periodicDelayTestTimer;
   Timer? _toastTimer;
   int _toastSeq = 0;
   DateTime? _lastNodeCheckAttempt;
@@ -151,6 +153,8 @@ class XuezhangController extends Notifier<XuezhangState> {
     ref.onDispose(() {
       _periodicSyncTimer?.cancel();
       _periodicSyncTimer = null;
+      _periodicDelayTestTimer?.cancel();
+      _periodicDelayTestTimer = null;
       _toastTimer?.cancel();
       _toastTimer = null;
     });
@@ -189,6 +193,14 @@ class XuezhangController extends Notifier<XuezhangState> {
       final lastSubHash = prefs.getString(_kSubHashKey);
       final lastSyncMs = prefs.getInt(_kLastSyncKey);
       final hasManual = prefs.getBool(_kManualSelectionKey) ?? false;
+      final defaultNormalApplied =
+          prefs.getBool(_kDefaultNormalAppliedKey) ?? false;
+
+      // 首次下载打开强制默认使用「普通模式」（关闭虚拟网卡 TUN + 开启系统代理）
+      if (!defaultNormalApplied) {
+        _forceNormalMode();
+        await prefs.setBool(_kDefaultNormalAppliedKey, true);
+      }
 
       XboardSession? session;
       if (sessionStr != null && sessionStr.isNotEmpty) {
@@ -218,6 +230,7 @@ class XuezhangController extends Notifier<XuezhangState> {
 
       if (session != null) {
         _startPeriodicSync();
+        _startPeriodicDelayTest();
         unawaited(syncIfNeeded(forceNodeCheck: true, silent: true));
       }
     } catch (_) {
@@ -230,6 +243,29 @@ class XuezhangController extends Notifier<XuezhangState> {
     _periodicSyncTimer = Timer.periodic(XuezhangConfig.autoSyncInterval, (_) {
       unawaited(syncIfNeeded(forceProfileUpdate: true, silent: true));
     });
+  }
+
+  /// 软件运行期间每 60 分钟在后台静默测试一次全部线路延迟
+  void _startPeriodicDelayTest() {
+    _periodicDelayTestTimer?.cancel();
+    _periodicDelayTestTimer = Timer.periodic(
+      XuezhangConfig.autoDelayTestInterval,
+      (_) => unawaited(_runSilentBackgroundDelayTest()),
+    );
+  }
+
+  Future<void> _runSilentBackgroundDelayTest() async {
+    if (state.session == null || state.isTestingDelay) return;
+    final groups = ref.read(groupsProvider);
+    final mainGroup = resolveMainGroup(groups);
+    if (mainGroup == null || mainGroup.all.isEmpty) return;
+    try {
+      await ref
+          .read(proxiesActionProvider.notifier)
+          .delayTest(mainGroup.all, mainGroup.testUrl);
+    } catch (_) {
+      // 后台静默测速失败不打扰用户
+    }
   }
 
   Future<bool> login({
@@ -293,6 +329,7 @@ class XuezhangController extends Notifier<XuezhangState> {
       );
 
       _startPeriodicSync();
+      _startPeriodicDelayTest();
       unawaited(_ensureAutoSelectIfUnpicked());
       showToast('登录成功，已为您同步最新线路', level: XuezhangToastLevel.success);
       return true;
@@ -316,6 +353,8 @@ class XuezhangController extends Notifier<XuezhangState> {
   Future<void> logout() async {
     _periodicSyncTimer?.cancel();
     _periodicSyncTimer = null;
+    _periodicDelayTestTimer?.cancel();
+    _periodicDelayTestTimer = null;
 
     final isRunning = ref.read(runTimeProvider) != null;
     if (isRunning) {
@@ -715,7 +754,7 @@ class XuezhangController extends Notifier<XuezhangState> {
     return _api.fetchRenewalContext(session, subInfo);
   }
 
-  /// 软件内选定周期与支付方式后，直接调用支付网关结账（返回直跳链接 / 二维码 / 余额完成）
+  /// 软件内选定周期与支付方式后，调用支付网关结账并优先提取二维码在软件内展示（无法提取时兜底跳转浏览器）
   Future<XboardCheckoutResult> checkoutRenewalOrder({
     required int planId,
     required String periodKey,
@@ -725,22 +764,15 @@ class XuezhangController extends Notifier<XuezhangState> {
     if (session == null) {
       throw const XboardException('请先登录学长云账号');
     }
-    final result = await _api.createAndCheckoutOrder(
+    return _api.createAndCheckoutOrder(
       session: session,
       planId: planId,
       periodKey: periodKey,
       paymentMethodId: paymentMethodId,
     );
-    if (result.type == 1 && result.data.startsWith('http')) {
-      await launchUrl(
-        Uri.parse(result.data),
-        mode: LaunchMode.externalApplication,
-      );
-    }
-    return result;
   }
 
-  /// 对已有未付款账单直接调起支付网关
+  /// 对已有未付款账单调起支付网关并优先提取二维码在软件内展示
   Future<XboardCheckoutResult> checkoutExistingOrder({
     required String tradeNo,
     int? paymentMethodId,
@@ -749,18 +781,17 @@ class XuezhangController extends Notifier<XuezhangState> {
     if (session == null) {
       throw const XboardException('请先登录学长云账号');
     }
-    final result = await _api.checkoutExistingOrder(
+    return _api.checkoutExistingOrder(
       session: session,
       tradeNo: tradeNo,
       paymentMethodId: paymentMethodId,
     );
-    if (result.type == 1 && result.data.startsWith('http')) {
-      await launchUrl(
-        Uri.parse(result.data),
-        mode: LaunchMode.externalApplication,
-      );
-    }
-    return result;
+  }
+
+  /// 兜底：在外部浏览器中打开支付网关链接
+  Future<void> openExternalUrl(String url) async {
+    if (url.isEmpty) return;
+    await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
   }
 
   /// 查询指定订单当前支付状态（0=待付款, 1=已付款开通中, 3=已完成, 2=已取消）
@@ -798,6 +829,16 @@ class XuezhangController extends Notifier<XuezhangState> {
     if (ref.read(patchClashConfigProvider).mode != Mode.rule) {
       ref.read(setupActionProvider.notifier).changeMode(Mode.rule);
     }
+  }
+
+  void _forceNormalMode() {
+    _ensureRuleMode();
+    ref
+        .read(patchClashConfigProvider.notifier)
+        .update((s) => s.copyWith.tun(enable: false));
+    ref
+        .read(networkSettingProvider.notifier)
+        .update((s) => s.copyWith(systemProxy: true));
   }
 
   void _ensureDefaultMode() {

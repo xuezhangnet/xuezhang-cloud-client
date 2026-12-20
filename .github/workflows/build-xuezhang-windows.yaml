@@ -13,6 +13,8 @@ on:
     paths:
       - 'lib/xuezhang/**'
       - 'lib/application.dart'
+      - 'assets/images/**'
+      - 'pubspec.yaml'
       - 'windows/packaging/**'
       - '.github/workflows/build-xuezhang-windows.yaml'
 

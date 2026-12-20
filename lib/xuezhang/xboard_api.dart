@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
@@ -85,12 +86,32 @@ class XboardCheckoutResult {
     required this.type,
     required this.data,
     required this.tradeNo,
+    this.qrContent,
+    this.qrImageBytes,
+    this.gatewayUrl,
+    this.gatewayNotice,
   });
 
   /// -1: 余额直接抵扣完成；0: 二维码内容；1: 支付网关跳转 URL
   final int type;
   final String data;
   final String tradeNo;
+
+  /// 已解析出的扫码支付内容（如 https://qr.alipay.com/... 或 weixin://wxpay/...），可直接在软件内渲染二维码
+  final String? qrContent;
+
+  /// 若网关直接返回了 Base64/图片二维码字节流，可直接用 Image.memory 渲染
+  final Uint8List? qrImageBytes;
+
+  /// 原始支付网关链接（供兜底「在浏览器中打开」使用）
+  final String? gatewayUrl;
+
+  /// 网关异常提示（如第三方网关返回 32 位哈希限流/失效串）
+  final String? gatewayNotice;
+
+  bool get hasInAppQr =>
+      (qrContent != null && qrContent!.isNotEmpty) ||
+      (qrImageBytes != null && qrImageBytes!.isNotEmpty);
 }
 
 class XboardPendingOrder {
@@ -623,12 +644,17 @@ class XboardApiClient {
       }
       final dataStr = rawData?.toString() ?? '';
       if (dataStr.isNotEmpty) {
-        return XboardCheckoutResult(type: type, data: dataStr, tradeNo: tradeNo);
+        return _resolveCheckoutResult(
+          type: type,
+          dataStr: dataStr,
+          tradeNo: tradeNo,
+        );
       }
       return XboardCheckoutResult(
         type: 1,
         data: '$base/#/order/$tradeNo',
         tradeNo: tradeNo,
+        gatewayUrl: '$base/#/order/$tradeNo',
       );
     } on DioException catch (e) {
       throw _mapDioError(e);
@@ -695,16 +721,218 @@ class XboardApiClient {
       }
       final dataStr = rawData?.toString() ?? '';
       if (dataStr.isNotEmpty) {
-        return XboardCheckoutResult(type: type, data: dataStr, tradeNo: tradeNo);
+        return _resolveCheckoutResult(
+          type: type,
+          dataStr: dataStr,
+          tradeNo: tradeNo,
+        );
       }
       return XboardCheckoutResult(
         type: 1,
         data: '$base/#/order/$tradeNo',
         tradeNo: tradeNo,
+        gatewayUrl: '$base/#/order/$tradeNo',
       );
     } on DioException catch (e) {
       throw _mapDioError(e);
     }
+  }
+
+  /// 将 checkout 返回结果解析为软件内可直接展示的二维码（无法解析时保留 gatewayUrl 兜底浏览器打开）
+  Future<XboardCheckoutResult> _resolveCheckoutResult({
+    required int type,
+    required String dataStr,
+    required String tradeNo,
+  }) async {
+    // type == 0：XBoard 已经直接返回二维码内容，无需再访问外部网关
+    if (type == 0) {
+      return XboardCheckoutResult(
+        type: 0,
+        data: dataStr,
+        tradeNo: tradeNo,
+        qrContent: dataStr,
+      );
+    }
+
+    // type == 1：如果返回的是支付网关链接，先尝试在软件内抓取一次页面并提取二维码内容
+    if (type == 1 && dataStr.startsWith('http')) {
+      final parsed = await _tryExtractGatewayQr(dataStr);
+      return XboardCheckoutResult(
+        type: 1,
+        data: dataStr,
+        tradeNo: tradeNo,
+        qrContent: parsed.qrContent,
+        qrImageBytes: parsed.qrImageBytes,
+        gatewayUrl: dataStr,
+        gatewayNotice: parsed.notice,
+      );
+    }
+
+    return XboardCheckoutResult(
+      type: type,
+      data: dataStr,
+      tradeNo: tradeNo,
+      gatewayUrl: dataStr.startsWith('http') ? dataStr : null,
+    );
+  }
+
+  /// 请求支付网关收银台页面，提取支付宝/微信扫码链接或内嵌二维码图片，避免跳转外部浏览器
+  Future<({String? qrContent, Uint8List? qrImageBytes, String? notice})>
+      _tryExtractGatewayQr(String gatewayUrl) async {
+    try {
+      final resp = await _dio.get<String>(
+        gatewayUrl,
+        options: Options(
+          responseType: ResponseType.plain,
+          followRedirects: true,
+          maxRedirects: 5,
+          receiveTimeout: const Duration(seconds: 12),
+          headers: const <String, dynamic>{
+            'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            'Accept':
+                'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'zh-CN,zh;q=0.9',
+          },
+          validateStatus: (code) => code != null && code < 500,
+        ),
+      );
+
+      final finalUrl = resp.realUri.toString();
+      if (_isDirectQrUrl(finalUrl)) {
+        return (qrContent: finalUrl, qrImageBytes: null, notice: null);
+      }
+
+      final body = (resp.data ?? '').trim();
+      if (body.isEmpty) {
+        return (qrContent: null, qrImageBytes: null, notice: null);
+      }
+
+      // 识别第三方支付网关限流/重复打开/订单失效时返回的 32 位纯哈希字符串
+      if (RegExp(r'^[0-9a-fA-F]{32}$').hasMatch(body)) {
+        return (
+          qrContent: null,
+          qrImageBytes: null,
+          notice:
+              '第三方支付网关暂未返回二维码（可能是原账单已重复打开或超时），建议点击「取消该账单」重新下单，或点下方「在浏览器打开」重试。',
+        );
+      }
+
+      // 1. 直接匹配支付宝 / 微信官方扫码链接
+      final directPatterns = <RegExp>[
+        RegExp(
+          r'''(https?://qr\.alipay\.com/[^\s"'<>\\]+)''',
+          caseSensitive: false,
+        ),
+        RegExp(r'''(weixin://wxpay/[^\s"'<>\\]+)''', caseSensitive: false),
+        RegExp(r'''(wxp://[^\s"'<>\\]+)''', caseSensitive: false),
+      ];
+      for (final reg in directPatterns) {
+        final match = reg.firstMatch(body);
+        if (match != null) {
+          final cleaned = _cleanExtractedUrl(match.group(1)!);
+          if (cleaned.isNotEmpty) {
+            return (qrContent: cleaned, qrImageBytes: null, notice: null);
+          }
+        }
+      }
+
+      // 2. 匹配 alipays:// 唤起链接里的 url= / qrcode= 参数
+      final alipayScheme = RegExp(
+        r'''alipays://[^\s"'<>\\]+?[?&](?:url|qrcode)=([^&\s"'<>\\]+)''',
+        caseSensitive: false,
+      ).firstMatch(body);
+      if (alipayScheme != null) {
+        final decoded = _cleanExtractedUrl(
+          Uri.decodeComponent(alipayScheme.group(1)!),
+        );
+        if (decoded.startsWith('http')) {
+          return (qrContent: decoded, qrImageBytes: null, notice: null);
+        }
+      }
+
+      // 3. 匹配 jquery.qrcode / QRCode.js 传参或常见 JSON/JS 字段
+      final jsPatterns = <RegExp>[
+        RegExp(
+          r'''\.qrcode\s*\(\s*\{[^}]*?text\s*:\s*['"]([^'"]+)['"]''',
+          dotAll: true,
+        ),
+        RegExp(r'''\.qrcode\s*\(\s*['"]([^'"]+)['"]\s*\)'''),
+        RegExp(r'''\.makeCode\s*\(\s*['"]([^'"]+)['"]\s*\)'''),
+        RegExp(
+          r'''(?:code_url|qr_url|qrcode_url|qr_code|pay_url|payUrl)\s*[:=]\s*['"]((?:https?://|weixin://|wxp://|alipays://)[^'"]+)['"]''',
+          caseSensitive: false,
+        ),
+      ];
+      for (final reg in jsPatterns) {
+        final match = reg.firstMatch(body);
+        if (match != null) {
+          final cleaned = _cleanExtractedUrl(match.group(1)!);
+          if (cleaned.isNotEmpty) {
+            return (qrContent: cleaned, qrImageBytes: null, notice: null);
+          }
+        }
+      }
+
+      // 4. 匹配页面内嵌 Base64 二维码图片
+      final base64Img = RegExp(
+        r'''data:image/(?:png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)''',
+        caseSensitive: false,
+      ).firstMatch(body);
+      if (base64Img != null) {
+        try {
+          final rawB64 = base64Img.group(1)!.replaceAll(RegExp(r'\s+'), '');
+          final bytes = base64Decode(rawB64);
+          if (bytes.length > 200) {
+            return (qrContent: null, qrImageBytes: bytes, notice: null);
+          }
+        } catch (_) {}
+      }
+
+      // 5. 匹配 <img ...> 中的二维码图片地址并下载字节流
+      final imgMatch = RegExp(
+        r'''<img[^>]+(?:id|class|alt)=['"][^'"]*(?:qr|code|pay)[^'"]*['"][^>]+src=['"]([^'"]+)['"]''',
+        caseSensitive: false,
+      ).firstMatch(body);
+      if (imgMatch != null) {
+        final imgSrc = _cleanExtractedUrl(imgMatch.group(1)!);
+        if (imgSrc.isNotEmpty && !imgSrc.startsWith('data:')) {
+          final resolvedUri = resp.realUri.resolve(imgSrc);
+          try {
+            final imgResp = await _dio.get<List<int>>(
+              resolvedUri.toString(),
+              options: Options(
+                responseType: ResponseType.bytes,
+                receiveTimeout: const Duration(seconds: 8),
+              ),
+            );
+            final data = imgResp.data;
+            if (data != null && data.length > 200) {
+              return (
+                qrContent: null,
+                qrImageBytes: Uint8List.fromList(data),
+                notice: null,
+              );
+            }
+          } catch (_) {}
+        }
+      }
+    } catch (_) {
+      // 提取失败静默回退到外部浏览器打开
+    }
+    return (qrContent: null, qrImageBytes: null, notice: null);
+  }
+
+  bool _isDirectQrUrl(String url) {
+    final lower = url.toLowerCase();
+    return lower.startsWith('https://qr.alipay.com/') ||
+        lower.startsWith('http://qr.alipay.com/') ||
+        lower.startsWith('weixin://wxpay/') ||
+        lower.startsWith('wxp://');
+  }
+
+  String _cleanExtractedUrl(String raw) {
+    return raw.replaceAll(r'\/', '/').replaceAll('&amp;', '&').trim();
   }
 
   /// 通过本地代理端口发起真实外网连通性探测（确保“已连接”是真实可用的）

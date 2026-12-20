@@ -24,6 +24,7 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
   bool _modeModalOpen = false;
   bool _profileModalOpen = false;
   bool _renewalOpen = false;
+  bool _supportModalOpen = false;
   int _expertTapCount = 0;
   DateTime? _lastExpertTap;
 
@@ -78,39 +79,29 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // 极简顶栏：只保留品牌徽章 + 学长云，彻底留白
+                    // 极简顶栏：左上角微信头像 Logo + 学长云，右上角「联系客服」小按钮
                     Row(
                       children: [
                         Container(
-                          width: 36,
-                          height: 36,
+                          width: 38,
+                          height: 38,
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(11),
-                            gradient: const LinearGradient(
-                              begin: Alignment.topLeft,
-                              end: Alignment.bottomRight,
-                              colors: <Color>[
-                                XuezhangPalette.coral1,
-                                XuezhangPalette.coral2,
-                              ],
-                            ),
-                            boxShadow: <BoxShadow>[
+                            boxShadow: const <BoxShadow>[
                               BoxShadow(
-                                color: XuezhangPalette.coral1.withValues(
-                                  alpha: 0.28,
-                                ),
+                                color: Color(0x2A1A1311),
                                 blurRadius: 10,
-                                offset: const Offset(0, 4),
+                                offset: Offset(0, 4),
                               ),
                             ],
                           ),
-                          alignment: Alignment.center,
-                          child: const Text(
-                            '学',
-                            style: TextStyle(
-                              color: Color(0xFFFFFFFF),
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(11),
+                            child: Image.asset(
+                              XuezhangConfig.brandLogoAsset,
+                              width: 38,
+                              height: 38,
+                              fit: BoxFit.cover,
                             ),
                           ),
                         ),
@@ -123,6 +114,10 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
                             fontWeight: FontWeight.w700,
                             letterSpacing: 0.4,
                           ),
+                        ),
+                        const Spacer(),
+                        _SupportCornerButton(
+                          onTap: () => setState(() => _supportModalOpen = true),
                         ),
                       ],
                     ),
@@ -303,11 +298,19 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
               ),
             ),
 
-          // 智能续费弹窗（含未付款账单处理 + 支付自动轮询）
+          // 智能续费弹窗（含未付款账单处理 + 内嵌二维码 + 支付自动轮询）
           if (_renewalOpen)
             Positioned.fill(
               child: XuezhangRenewalModal(
                 onClose: () => setState(() => _renewalOpen = false),
+              ),
+            ),
+
+          // 联系客服弹窗
+          if (_supportModalOpen)
+            Positioned.fill(
+              child: _SupportContactModal(
+                onClose: () => setState(() => _supportModalOpen = false),
               ),
             ),
         ],
@@ -1890,6 +1893,221 @@ class _WarmToastBanner extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 主界面右上角「联系客服」小按钮
+class _SupportCornerButton extends StatefulWidget {
+  const _SupportCornerButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  State<_SupportCornerButton> createState() => _SupportCornerButtonState();
+}
+
+class _SupportCornerButtonState extends State<_SupportCornerButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          decoration: BoxDecoration(
+            color: _hovered
+                ? const Color(0xF5FFFFFF)
+                : const Color(0xCCFFFFFF),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: _hovered
+                  ? XuezhangPalette.coral1.withValues(alpha: 0.65)
+                  : XuezhangPalette.warmOutline,
+            ),
+            boxShadow: const <BoxShadow>[
+              BoxShadow(
+                color: Color(0x121A1311),
+                blurRadius: 10,
+                offset: Offset(0, 3),
+              ),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 7,
+                height: 7,
+                decoration: const BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: XuezhangPalette.teal,
+                ),
+              ),
+              const SizedBox(width: 6),
+              const Text(
+                '联系客服',
+                style: TextStyle(
+                  color: XuezhangPalette.espresso,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 联系客服弹窗
+class _SupportContactModal extends StatelessWidget {
+  const _SupportContactModal({required this.onClose});
+
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: GestureDetector(
+            onTap: onClose,
+            child: Container(color: const Color(0x551A1311)),
+          ),
+        ),
+        Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380),
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: WarmGlassCard(
+                strong: true,
+                borderRadius: 24,
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        const Text(
+                          '联系客服',
+                          style: TextStyle(
+                            color: XuezhangPalette.espresso,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const Spacer(),
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            onTap: onClose,
+                            child: Container(
+                              width: 28,
+                              height: 28,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                color: XuezhangPalette.inkMuted.withValues(
+                                  alpha: 0.12,
+                                ),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: const Text(
+                                '×',
+                                style: TextStyle(
+                                  color: XuezhangPalette.inkSoft,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w600,
+                                  height: 1.0,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 20,
+                      ),
+                      decoration: BoxDecoration(
+                        color: XuezhangPalette.coralSoftBg,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color:
+                              XuezhangPalette.coral1.withValues(alpha: 0.25),
+                        ),
+                      ),
+                      child: const Column(
+                        children: [
+                          Text(
+                            XuezhangConfig.supportNotice,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: XuezhangPalette.espresso,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          SizedBox(height: 8),
+                          Text(
+                            '如遇到网络连接、线路选择或续费支付等问题，请直接通过微信联系学长客服为您一对一处理。',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: XuezhangPalette.inkSoft,
+                              fontSize: 12.5,
+                              height: 1.5,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: onClose,
+                        child: Container(
+                          height: 42,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            gradient: const LinearGradient(
+                              colors: <Color>[
+                                XuezhangPalette.coral1,
+                                XuezhangPalette.coral2,
+                              ],
+                            ),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Text(
+                            '我知道了',
+                            style: TextStyle(
+                              color: Color(0xFFFFFFFF),
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

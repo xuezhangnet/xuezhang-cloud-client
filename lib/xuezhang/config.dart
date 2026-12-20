@@ -9,6 +9,15 @@ class XuezhangConfig {
   /// 品牌副标题（页面底部小字展示）
   static const String brandSubtitle = 'FlClash - 学长云定制版';
 
+  /// 品牌 Logo 资源路径（左上角徽章与登录页共用）
+  static const String brandLogoAsset = 'assets/images/xuezhang_logo.jpg';
+
+  /// 客服引导文案
+  static const String supportNotice = '遇到问题请联系学长微信客服';
+
+  /// 支付页客服引导文案
+  static const String paymentSupportNotice = '遇到支付问题请联系学长微信客服';
+
   /// XBoard 登录与订阅接口域名列表（按顺序自动兜底切换）
   /// 主域名已做国内备案，后期可随时追加备用域名
   static const List<String> apiBaseUrls = <String>[
@@ -25,6 +34,9 @@ class XuezhangConfig {
 
   /// 默认定时自动更新订阅间隔：每 12 小时
   static const Duration autoSyncInterval = Duration(hours: 12);
+
+  /// 软件运行期间后台自动测试线路延迟间隔：每 60 分钟
+  static const Duration autoDelayTestInterval = Duration(minutes: 60);
 
   /// 启动 / 点击连接时静默检测后台节点变化的最小间隔（防止短时间重复请求）
   static const Duration nodeChangeCheckCooldown = Duration(minutes: 5);
