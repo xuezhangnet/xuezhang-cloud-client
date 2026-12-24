@@ -341,11 +341,15 @@ class XuezhangController extends Notifier<XuezhangState> {
         errorMessage: e.message,
       );
       return false;
-    } catch (_) {
+    } catch (e) {
+      final raw = e.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
+      final brief = raw.length > 120 ? '${raw.substring(0, 120)}...' : raw;
       state = state.copyWith(
         isLoggingIn: false,
         clearStatus: true,
-        errorMessage: '登录或拉取线路失败，请检查网络后重试',
+        errorMessage: brief.isNotEmpty
+            ? '拉取线路失败：$brief'
+            : '登录或拉取线路失败，请检查网络后重试',
       );
       return false;
     }
@@ -940,6 +944,12 @@ class XuezhangController extends Notifier<XuezhangState> {
       return updatedMeta.id;
     }
 
+    // 等待底层 FlClash 内核初始化完成（安卓首次启动解压 Geo 与初始化原生内核可能需要数秒）
+    for (var i = 0; i < 50; i++) {
+      if (ref.read(initProvider)) break;
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+
     final core = ref.read(coreHandlerProvider);
     final fresh = Profile.normal(
       label: XuezhangConfig.defaultProfileLabel,
@@ -948,9 +958,19 @@ class XuezhangController extends Notifier<XuezhangState> {
       autoUpdate: true,
       autoUpdateDuration: XuezhangConfig.autoSyncInterval,
     );
-    final downloaded = await fresh.update(
-      validate: (path, key) => core.validateProfile(path, key),
-    );
+    Profile downloaded;
+    try {
+      downloaded = await fresh.update(
+        validate: (path, key) => core.validateProfile(path, key),
+      );
+    } catch (_) {
+      // 兜底：使用独立 Dio（不经本地代理重写）直接下载订阅并交给内核校验保存
+      final bytes = await _api.downloadSubscriptionBytes(subscribeUrl);
+      downloaded = await fresh.saveFile(
+        bytes,
+        validate: (path, key) => core.validateProfile(path, key),
+      );
+    }
     profilesAction.putProfile(downloaded);
     ref.read(currentProfileIdProvider.notifier).value = downloaded.id;
     ref

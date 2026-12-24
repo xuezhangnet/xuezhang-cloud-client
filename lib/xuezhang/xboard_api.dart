@@ -960,6 +960,29 @@ class XboardApiClient {
     return '$base/#/order';
   }
 
+  /// 下载订阅原始字节流（直接走标准 Dio + FlClash UA，用作安卓端 Profile.update 的兜底下载通道）
+  Future<Uint8List> downloadSubscriptionBytes(String subscribeUrl) async {
+    try {
+      final response = await _dio.get<List<int>>(
+        subscribeUrl,
+        options: Options(
+          responseType: ResponseType.bytes,
+          headers: const <String, dynamic>{
+            'User-Agent': XuezhangConfig.subscriptionUserAgent,
+          },
+          receiveTimeout: const Duration(seconds: 25),
+        ),
+      );
+      final bytes = response.data;
+      if (bytes == null || bytes.isEmpty) {
+        throw const XboardException('订阅内容为空，请确认套餐有效');
+      }
+      return Uint8List.fromList(bytes);
+    } on DioException catch (e) {
+      throw _mapDioError(e);
+    }
+  }
+
   /// 计算远程订阅内容的 SHA-256 指纹，用于判断后台节点是否发生变化
   Future<String?> fetchSubscriptionHash(String subscribeUrl) async {
     try {
