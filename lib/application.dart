@@ -72,6 +72,7 @@ class ApplicationState extends ConsumerState<Application> {
     SystemNavigator.setFrameworkHandlesBack(true);
     WidgetsBinding.instance.addPostFrameCallback((timeStamp) async {
       if (globalState.navigatorKey.currentContext != null) {
+        XuezhangShell.prepareStartup(ref);
         await bootstrap.attach();
       } else {
         exit(0);

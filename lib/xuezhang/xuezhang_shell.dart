@@ -1,3 +1,5 @@
+import 'package:fl_clash/common/constant.dart';
+import 'package:fl_clash/providers/providers.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -17,6 +19,21 @@ class XuezhangShell extends ConsumerWidget {
   });
 
   final Widget expertChild;
+
+  /// 在原版 bootstrap.attach() 之前关闭上游 FlClash 自动更新弹窗，并跳过原版免责声明/复述声明门禁，
+  /// 让用户安装打开后直接进入「学长云登录页」。
+  static void prepareStartup(WidgetRef ref) {
+    final current = ref.read(appSettingProvider);
+    if (current.autoCheckUpdate ||
+        current.acceptedDisclaimerVersion < disclaimerVersion) {
+      ref.read(appSettingProvider.notifier).update(
+            (state) => state.copyWith(
+              autoCheckUpdate: false,
+              acceptedDisclaimerVersion: disclaimerVersion,
+            ),
+          );
+    }
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
