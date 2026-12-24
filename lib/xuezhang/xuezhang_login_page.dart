@@ -39,10 +39,16 @@ class _XuezhangLoginPageState extends ConsumerState<XuezhangLoginPage> {
     final xz = ref.watch(xuezhangProvider);
 
     return WarmSunlitBackground(
-      child: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-          child: ConstrainedBox(
+      child: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(
+              24,
+              24,
+              24,
+              24 + MediaQuery.viewInsetsOf(context).bottom,
+            ),
+            child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 420),
             child: WarmGlassCard(
               strong: true,
@@ -265,6 +271,7 @@ class _XuezhangLoginPageState extends ConsumerState<XuezhangLoginPage> {
               ),
             ),
           ),
+        ),
         ),
       ),
     );

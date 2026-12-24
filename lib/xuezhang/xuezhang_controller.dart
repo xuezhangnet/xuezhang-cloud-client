@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
@@ -196,7 +197,7 @@ class XuezhangController extends Notifier<XuezhangState> {
       final defaultNormalApplied =
           prefs.getBool(_kDefaultNormalAppliedKey) ?? false;
 
-      // 首次下载打开强制默认使用「普通模式」（关闭虚拟网卡 TUN + 开启系统代理）
+      // 首次下载打开强制默认使用「普通模式」（桌面端关闭 TUN + 开启系统代理；安卓端默认智能分流 Rule）
       if (!defaultNormalApplied) {
         _forceNormalMode();
         await prefs.setBool(_kDefaultNormalAppliedKey, true);
@@ -514,7 +515,9 @@ class XuezhangController extends Notifier<XuezhangState> {
           return;
         }
       }
-      _ensureRuleMode();
+      if (!Platform.isAndroid) {
+        _ensureRuleMode();
+      }
       await _ensureAutoSelectIfUnpicked();
       unawaited(syncIfNeeded(forceNodeCheck: true, silent: true));
     } else {
@@ -529,9 +532,10 @@ class XuezhangController extends Notifier<XuezhangState> {
     try {
       ref.read(commonActionProvider.notifier).toggleRunning();
 
-      // 1. 真实等待内核状态切换（最长 6 秒）
+      // 1. 真实等待内核状态切换（桌面端最长 6 秒；安卓端预留 15 秒等待系统 VPN 授权确认弹窗）
+      final maxChecks = Platform.isAndroid && !wasRunning ? 75 : 30;
       bool confirmed = false;
-      for (var i = 0; i < 30; i++) {
+      for (var i = 0; i < maxChecks; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 200));
         final nowRunning = ref.read(runTimeProvider) != null;
         if (nowRunning != wasRunning) {
@@ -544,7 +548,9 @@ class XuezhangController extends Notifier<XuezhangState> {
         showToast(
           wasRunning
               ? '断开超时，请稍后重试'
-              : '内核启动超时，请检查网络或点击「更新订阅」后重试',
+              : (Platform.isAndroid
+                  ? '未获得系统 VPN 授权或启动超时，请在弹窗点「确定」后重试'
+                  : '内核启动超时，请检查网络或点击「更新订阅」后重试'),
           level: XuezhangToastLevel.error,
           duration: const Duration(seconds: 4),
         );
@@ -558,8 +564,13 @@ class XuezhangController extends Notifier<XuezhangState> {
         state = state.copyWith(isProxyVerified: reachable);
 
         if (reachable) {
-          final tunOn = ref.read(patchClashConfigProvider).tun.enable;
-          final modeText = tunOn ? '虚拟网卡模式' : '普通模式';
+          final modeText = Platform.isAndroid
+              ? (ref.read(patchClashConfigProvider).mode == Mode.global
+                  ? '全局代理'
+                  : '智能分流')
+              : (ref.read(patchClashConfigProvider).tun.enable
+                  ? '虚拟网卡模式'
+                  : '普通模式');
           showToast('已连接且网络畅通 · $modeText', level: XuezhangToastLevel.success);
         } else {
           showToast(
@@ -576,6 +587,32 @@ class XuezhangController extends Notifier<XuezhangState> {
       showToast('操作失败：$e', level: XuezhangToastLevel.error);
     } finally {
       state = state.copyWith(isTogglingConnection: false);
+    }
+  }
+
+  /// 安卓端切换「智能分流（Rule）」/「全局代理（Global）」
+  Future<void> setAndroidRoutingMode(Mode mode) async {
+    if (state.isSwitchingMode) return;
+    state = state.copyWith(isSwitchingMode: true);
+    try {
+      ref.read(setupActionProvider.notifier).changeMode(mode);
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+      if (mode == Mode.global) {
+        showToast(
+          '已切换为全局代理（全部 App 走代理；若国内软件变慢可切回智能分流）',
+          level: XuezhangToastLevel.warning,
+          duration: const Duration(seconds: 4),
+        );
+      } else {
+        showToast(
+          '已切换为智能分流（推荐 · 国内 App 直连不卡顿）',
+          level: XuezhangToastLevel.success,
+        );
+      }
+    } catch (e) {
+      showToast('切换模式失败：$e', level: XuezhangToastLevel.error);
+    } finally {
+      state = state.copyWith(isSwitchingMode: false);
     }
   }
 
@@ -833,6 +870,7 @@ class XuezhangController extends Notifier<XuezhangState> {
 
   void _forceNormalMode() {
     _ensureRuleMode();
+    if (Platform.isAndroid) return;
     ref
         .read(patchClashConfigProvider.notifier)
         .update((s) => s.copyWith.tun(enable: false));
@@ -843,6 +881,7 @@ class XuezhangController extends Notifier<XuezhangState> {
 
   void _ensureDefaultMode() {
     _ensureRuleMode();
+    if (Platform.isAndroid) return;
     final tunEnabled = ref.read(patchClashConfigProvider).tun.enable;
     if (!tunEnabled) {
       ref

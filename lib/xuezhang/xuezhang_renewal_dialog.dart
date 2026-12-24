@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -220,9 +221,30 @@ class _XuezhangRenewalModalState extends ConsumerState<XuezhangRenewalModal> {
     }
   }
 
-  /// 处理结账返回结果：优先在软件内展示二维码；若网关异常则给出提示；仅当无法提取二维码时兜底跳转浏览器
+  /// 处理结账返回结果：
+  /// - 桌面端：优先在软件内展示二维码（免跳浏览器），仅当无法提取时兜底打开浏览器
+  /// - 安卓端：手机无法自己扫自己屏幕，优先直接拉起支付网关/支付宝 App 付款，同时保持 3 秒轮询自动回调
   Future<void> _applyCheckoutResult(XboardCheckoutResult res) async {
     if (!mounted) return;
+    if (Platform.isAndroid) {
+      final url = res.gatewayUrl ??
+          (res.qrContent != null && res.qrContent!.startsWith('http')
+              ? res.qrContent!
+              : (res.data.startsWith('http') ? res.data : ''));
+      if (url.isNotEmpty) {
+        await ref.read(xuezhangProvider.notifier).openExternalUrl(url);
+        if (!mounted) return;
+        setState(() {
+          _submitting = false;
+          _checkoutResult = res;
+          _gatewayOpened = true;
+          _error = null;
+        });
+        _startOrderPolling(res.tradeNo);
+        return;
+      }
+    }
+
     if (res.hasInAppQr) {
       setState(() {
         _submitting = false;

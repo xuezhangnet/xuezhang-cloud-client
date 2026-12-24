@@ -1,6 +1,8 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui';
 
+import 'package:fl_clash/enum/enum.dart';
 import 'package:fl_clash/models/models.dart';
 import 'package:fl_clash/providers/providers.dart';
 import 'package:flutter/widgets.dart';
@@ -52,6 +54,14 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
     final tunEnabled = ref.watch(
       patchClashConfigProvider.select((state) => state.tun.enable),
     );
+    final clashMode = ref.watch(
+      patchClashConfigProvider.select((state) => state.mode),
+    );
+    final isAndroid = Platform.isAndroid;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    final isCompact = screenWidth < 460;
+    final drawerWidth =
+        isCompact ? (screenWidth * 0.88).clamp(288.0, 376.0) : 376.0;
     final groups = ref.watch(groupsProvider);
     final selectedMap = ref.watch(selectedMapProvider);
     final traffics = ref.watch(trafficsProvider);
@@ -70,13 +80,16 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
     return WarmSunlitBackground(
       child: Stack(
         children: [
-          // 极致干净的主界面
-          Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 580),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(28, 22, 28, 18),
-                child: Column(
+          // 极致干净的主界面（兼容桌面端与安卓手机安全区）
+          SafeArea(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 580),
+                child: Padding(
+                  padding: isCompact
+                      ? const EdgeInsets.fromLTRB(16, 12, 16, 12)
+                      : const EdgeInsets.fromLTRB(28, 22, 28, 18),
+                  child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     // 极简顶栏：左上角微信头像 Logo + 学长云，右上角「联系客服」小按钮
@@ -171,12 +184,14 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
                       children: [
                         Expanded(
                           child: _ModeActionCard(
+                            isAndroid: isAndroid,
                             mode: currentMode,
+                            androidMode: clashMode,
                             isSwitching: xz.isSwitchingMode,
                             onTap: () => setState(() => _modeModalOpen = true),
                           ),
                         ),
-                        const SizedBox(width: 12),
+                        SizedBox(width: isCompact ? 8 : 12),
                         Expanded(
                           child: _LineActionCard(
                             selectedLabel: displaySelectedName,
@@ -193,7 +208,7 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
                             },
                           ),
                         ),
-                        const SizedBox(width: 12),
+                        SizedBox(width: isCompact ? 8 : 12),
                         Expanded(
                           child: _ProfileActionCard(
                             subscribeInfo: xz.subscribeInfo,
@@ -224,6 +239,7 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
                 ),
               ),
             ),
+            ),
           ),
 
           // 右侧滑出式线路选择侧栏（内置「更新订阅」+「测试线路」+ 底部小字「获取最新线路 · 上次更新」）
@@ -240,8 +256,8 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
               curve: Curves.easeOutCubic,
               top: 0,
               bottom: 0,
-              right: _drawerOpen ? 0 : -400,
-              width: 376,
+              right: _drawerOpen ? 0 : -(drawerWidth + 24),
+              width: drawerWidth,
               child: _NodeSideDrawer(
                 group: mainGroup,
                 allGroups: groups,
@@ -266,13 +282,21 @@ class _XuezhangHomePageState extends ConsumerState<XuezhangHomePage> {
           if (_modeModalOpen)
             Positioned.fill(
               child: _ModePickerModal(
+                isAndroid: isAndroid,
                 currentMode: currentMode,
+                androidMode: clashMode,
                 isSwitching: xz.isSwitchingMode,
                 onClose: () => setState(() => _modeModalOpen = false),
                 onSelect: (mode) async {
                   setState(() => _modeModalOpen = false);
                   if (mode != currentMode) {
                     await controller.setProxyMode(mode);
+                  }
+                },
+                onSelectAndroidMode: (mode) async {
+                  setState(() => _modeModalOpen = false);
+                  if (mode != clashMode) {
+                    await controller.setAndroidRoutingMode(mode);
                   }
                 },
               ),
@@ -1098,16 +1122,22 @@ class _ProfileCenterModal extends StatelessWidget {
 /// 模式选择弹窗
 class _ModePickerModal extends StatelessWidget {
   const _ModePickerModal({
+    required this.isAndroid,
     required this.currentMode,
+    required this.androidMode,
     required this.isSwitching,
     required this.onClose,
     required this.onSelect,
+    required this.onSelectAndroidMode,
   });
 
+  final bool isAndroid;
   final XuezhangProxyMode currentMode;
+  final Mode androidMode;
   final bool isSwitching;
   final VoidCallback onClose;
   final Future<void> Function(XuezhangProxyMode mode) onSelect;
+  final Future<void> Function(Mode mode) onSelectAndroidMode;
 
   @override
   Widget build(BuildContext context) {
@@ -1172,25 +1202,47 @@ class _ModePickerModal extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 14),
-                    _ModeOptionTile(
-                      title: '普通模式（日常推荐）',
-                      badge: '推荐',
-                      badgeColor: XuezhangPalette.teal,
-                      description:
-                          '仅代理浏览器与常用软件，国内网站、微信、淘宝直连不卡顿，免管理员权限，适合 95% 日常使用场景。',
-                      selected: currentMode == XuezhangProxyMode.normal,
-                      onTap: () => onSelect(XuezhangProxyMode.normal),
-                    ),
-                    const SizedBox(height: 12),
-                    _ModeOptionTile(
-                      title: '虚拟网卡模式（TUN 全局应用）',
-                      badge: '进阶',
-                      badgeColor: XuezhangPalette.coral1,
-                      description:
-                          '接管全电脑所有软件、游戏、客户端与命令行流量。注意：开启后可能导致部分国内软件变慢或无法联网，仅在普通模式无法代理某些软件时再开启。',
-                      selected: currentMode == XuezhangProxyMode.tun,
-                      onTap: () => onSelect(XuezhangProxyMode.tun),
-                    ),
+                    if (isAndroid) ...[
+                      _ModeOptionTile(
+                        title: '智能分流（日常推荐）',
+                        badge: '推荐',
+                        badgeColor: XuezhangPalette.teal,
+                        description:
+                            '自动识别国内外应用与网站，国内微信、抖音、淘宝直连不卡顿，海外网站与 App 自动加速，适合 95% 日常场景。',
+                        selected: androidMode != Mode.global,
+                        onTap: () => onSelectAndroidMode(Mode.rule),
+                      ),
+                      const SizedBox(height: 12),
+                      _ModeOptionTile(
+                        title: '全局代理模式',
+                        badge: '全局',
+                        badgeColor: XuezhangPalette.coral1,
+                        description:
+                            '手机所有网络流量全部走海外节点代理。注意：开启后可能导致部分国内 App 变慢或无法定位，仅在特殊需要时开启。',
+                        selected: androidMode == Mode.global,
+                        onTap: () => onSelectAndroidMode(Mode.global),
+                      ),
+                    ] else ...[
+                      _ModeOptionTile(
+                        title: '普通模式（日常推荐）',
+                        badge: '推荐',
+                        badgeColor: XuezhangPalette.teal,
+                        description:
+                            '仅代理浏览器与常用软件，国内网站、微信、淘宝直连不卡顿，免管理员权限，适合 95% 日常使用场景。',
+                        selected: currentMode == XuezhangProxyMode.normal,
+                        onTap: () => onSelect(XuezhangProxyMode.normal),
+                      ),
+                      const SizedBox(height: 12),
+                      _ModeOptionTile(
+                        title: '虚拟网卡模式（TUN 全局应用）',
+                        badge: '进阶',
+                        badgeColor: XuezhangPalette.coral1,
+                        description:
+                            '接管全电脑所有软件、游戏、客户端与命令行流量。注意：开启后可能导致部分国内软件变慢或无法联网，仅在普通模式无法代理某些软件时再开启。',
+                        selected: currentMode == XuezhangProxyMode.tun,
+                        onTap: () => onSelect(XuezhangProxyMode.tun),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -1295,27 +1347,35 @@ class _ModeOptionTile extends StatelessWidget {
 /// 底部 1：模式选择卡片
 class _ModeActionCard extends StatelessWidget {
   const _ModeActionCard({
+    required this.isAndroid,
     required this.mode,
+    required this.androidMode,
     required this.isSwitching,
     required this.onTap,
   });
 
+  final bool isAndroid;
   final XuezhangProxyMode mode;
+  final Mode androidMode;
   final bool isSwitching;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final isTun = mode == XuezhangProxyMode.tun;
+    final isHighlighted =
+        isAndroid ? androidMode == Mode.global : mode == XuezhangProxyMode.tun;
+    final labelText = isAndroid
+        ? (androidMode == Mode.global ? '全局代理' : '智能分流（推荐）')
+        : (mode == XuezhangProxyMode.tun ? '虚拟网卡（全应用）' : '普通模式（推荐）');
     return MouseRegion(
       cursor: isSwitching ? SystemMouseCursors.wait : SystemMouseCursors.click,
       child: GestureDetector(
         onTap: isSwitching ? null : onTap,
         child: WarmGlassCard(
-          highlighted: isTun,
+          highlighted: isHighlighted,
           highlightColor: XuezhangPalette.coral1,
           borderRadius: 18,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -1325,28 +1385,31 @@ class _ModeActionCard extends StatelessWidget {
                     '模式选择',
                     style: TextStyle(
                       color: XuezhangPalette.espresso,
-                      fontSize: 14,
+                      fontSize: 13.5,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
-                  const SizedBox(width: 5),
-                  const WarmInfoBadge(
-                    title: '普通模式 vs 虚拟网卡（TUN）',
-                    tooltipWidth: 290,
-                    content:
-                        '• 普通模式（推荐）：仅代理浏览器与常用软件，国内网站和微信直连不卡顿。\n'
-                        '• 虚拟网卡模式（TUN）：接管全电脑所有软件与游戏，可能导致部分国内流量变慢，仅必要时开启。',
+                  const SizedBox(width: 4),
+                  WarmInfoBadge(
+                    title: isAndroid ? '智能分流 vs 全局代理' : '普通模式 vs 虚拟网卡（TUN）',
+                    tooltipWidth: 270,
+                    content: isAndroid
+                        ? '• 智能分流（推荐）：国内微信/抖音/淘宝直连不卡顿，海外网站与 App 自动走代理。\n'
+                            '• 全局代理：全部流量走代理，仅在特殊需求时开启。'
+                        : '• 普通模式（推荐）：仅代理浏览器与常用软件，国内网站和微信直连不卡顿。\n'
+                            '• 虚拟网卡模式（TUN）：接管全电脑所有软件与游戏，可能导致部分国内流量变慢，仅必要时开启。',
                   ),
                 ],
               ),
               const SizedBox(height: 6),
               Text(
-                isTun ? '虚拟网卡（全应用）' : '普通模式（推荐）',
+                labelText,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  color:
-                      isTun ? XuezhangPalette.coral2 : XuezhangPalette.tealDeep,
+                  color: isHighlighted
+                      ? XuezhangPalette.coral2
+                      : XuezhangPalette.tealDeep,
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
                 ),
@@ -1549,7 +1612,9 @@ class _NodeSideDrawer extends ConsumerWidget {
             ],
           ),
           padding: const EdgeInsets.fromLTRB(18, 20, 18, 18),
-          child: Column(
+          child: SafeArea(
+            left: false,
+            child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // 顶部操作栏：选择线路 + i 提示（自动向下弹出不出界） + 更新订阅 + 测试线路 + 关闭
@@ -1708,6 +1773,7 @@ class _NodeSideDrawer extends ConsumerWidget {
                 ),
               ),
             ],
+            ),
           ),
         ),
       ),

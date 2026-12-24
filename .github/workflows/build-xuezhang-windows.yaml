@@ -196,7 +196,11 @@ jobs:
           Copy-Item $setup.FullName "$releaseDir/XuezhangCloud-Windows-Setup.exe" -Force
           if ($portable) { Copy-Item $portable.FullName "$releaseDir/XuezhangCloud-Windows-Portable.zip" -Force }
           $tag = "xuezhang-latest"
-          gh release delete $tag --yes 2>$null
-          git tag -f $tag
-          git push -f origin $tag
-          gh release create $tag "$releaseDir/*" --title "学长云 Windows 客户端（最新构建）" --notes "自动构建版本（Commit: ${{ github.sha }}）"
+          gh release view $tag 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag "$releaseDir/*" --clobber
+          } else {
+            git tag -f $tag
+            git push -f origin $tag
+            gh release create $tag "$releaseDir/*" --title "学长云客户端（最新构建）" --notes "自动构建版本（Commit: ${{ github.sha }}）"
+          }
